@@ -12,6 +12,7 @@ import math
 import os
 import struct
 from itertools import count
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -618,6 +619,57 @@ def test_write_refuses_a_symbolic_link_inside_the_root(tmp_path):
     os.symlink(tmp_path / "elsewhere", tmp_path / "store" / "values")
     with pytest.raises(StoreError, match="values"):
         write_store(sample_table(), tmp_path / "store")
+
+
+def test_write_refuses_a_symbolic_link_as_the_root(tmp_path):
+    target = tmp_path / "target"
+    write_store(sample_table(), target)
+    root = tmp_path / "store"
+    root.symlink_to(target, target_is_directory=True)
+    before = file_bytes(target)
+
+    with pytest.raises(StoreError, match="symbolic link"):
+        write_store(Table(), root)
+    assert root.is_symlink()
+    assert file_bytes(target) == before
+
+
+@pytest.mark.parametrize("has_store", [False, True])
+def test_write_preserves_parquet_not_listed_in_a_manifest(tmp_path, has_store):
+    if has_store:
+        write_store(sample_table(), tmp_path)
+    values = tmp_path / "values"
+    values.mkdir(exist_ok=True)
+    unlisted = values / "keep.parquet"
+    unlisted.write_bytes(b"keep me")
+    before = file_bytes(tmp_path)
+
+    with pytest.raises(StoreError):
+        write_store(Table(), tmp_path)
+    assert file_bytes(tmp_path) == before
+
+
+@pytest.mark.parametrize("operation", ["write_bytes", "rename"])
+def test_failed_replacement_preserves_the_previous_store(tmp_path, monkeypatch, operation):
+    root = tmp_path / "store"
+    write_store(sample_table(), root)
+    before = file_bytes(root)
+    original = getattr(Path, operation)
+
+    def fail(path, arg):
+        fail_write = operation == "write_bytes" and path.name == "registry.json"
+        fail_rename = operation == "rename" and path != root and Path(arg) == root
+        if fail_write or fail_rename:
+            # The rollback also renames to root. Fail only the first rename to root.
+            monkeypatch.setattr(Path, operation, original)
+            raise OSError("simulated IO failure")
+        return original(path, arg)
+
+    monkeypatch.setattr(Path, operation, fail)
+    with pytest.raises(OSError, match="simulated IO failure"):
+        write_store(Table(), root)
+    assert file_bytes(root) == before
+    assert read_store(root) == sample_table()
 
 
 def test_write_replaces_a_previous_store(tmp_path):

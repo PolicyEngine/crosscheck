@@ -124,6 +124,12 @@ def test_both_methods_scale_the_relative_tolerance_by_the_larger_magnitude():
         assert not agree(p, AMOUNT, answer(100.0), answer(-100.0))
 
 
+def test_abs_or_ratio_handles_finite_values_whose_difference_overflows():
+    left, right = answer(1.5e308), answer(-7.5e307)
+    assert agree(profile("abs_or_ratio", tax=(0.0, 1.5)), AMOUNT, left, right)
+    assert not agree(profile("abs_or_ratio", tax=(0.0, 1.49)), AMOUNT, left, right)
+
+
 finite = st.floats(allow_nan=False, allow_infinity=False, min_value=-1e12, max_value=1e12)
 tolerance = st.floats(min_value=0.0, max_value=1e6, allow_nan=False)
 

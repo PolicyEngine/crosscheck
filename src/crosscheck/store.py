@@ -9,8 +9,8 @@ Layout under a root directory:
     <root>/bindings/<run_id>.parquet   one file per run that has bindings
     <root>/.gitignore                  "*.parquet", so the rows stay out of git
 
-Whoever publishes rows commits `manifest.json` (and `registry.json`); the manifest's hashes
-let anyone holding the Parquet files check that they are the rows it describes.
+The manifest's hashes let anyone holding the Parquet files check that they are the rows it
+describes. The registry can contain case-level ledger details.
 
 Rules the store enforces:
 
@@ -30,6 +30,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import stat
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -83,7 +86,6 @@ REGISTRY_SECTIONS: tuple[tuple[str, type], ...] = (
 )
 
 _ROW_DIRECTORIES = ("cases", "values", "bindings")
-_TOP_FILES = ("manifest.json", "registry.json", ".gitignore")
 _PARQUET = ".parquet"
 _PATH_RE = re.compile(
     r"(cases|values|bindings)/(" + FILE_ID_PATTERN.lstrip("^").rstrip("$") + r")\.parquet"
@@ -452,82 +454,104 @@ def _manifest(table: Table, files: Mapping[str, tuple[str, bytes, int]]) -> dict
 
 
 def _stray_paths(root: Path) -> list[Path]:
-    """Return what under `root` a store would not hold (a store's own files are not strays)."""
+    """Return paths that cannot be attributed to a previous store."""
+    children = sorted(root.iterdir())
+    if not children:
+        return []
+    manifest_path = root / "manifest.json"
+    if manifest_path.is_symlink():
+        return [manifest_path]
+    manifest, problems = _read_manifest_file(root)
+    if problems:
+        return [manifest_path] if manifest_path.exists() else children
+    problems, entries = _shape_problems(manifest)
+    if problems:
+        return [manifest_path]
+    named = {entry["path"] for entry in entries}
+
     strays: list[Path] = []
-    for entry in sorted(root.iterdir()):
+    for entry in children:
         if entry.is_symlink():
             strays.append(entry)
-        elif entry.name in _TOP_FILES and entry.is_file():
+        elif entry.name in ("manifest.json", "registry.json") and entry.is_file():
             continue
+        elif entry.name == ".gitignore" and entry.is_file():
+            if entry.read_bytes() != GITIGNORE.encode("ascii"):
+                strays.append(entry)
         elif entry.name in _ROW_DIRECTORIES and entry.is_dir():
             for child in sorted(entry.iterdir()):
-                if child.is_symlink() or not child.is_file() or child.suffix != _PARQUET:
+                if (
+                    child.is_symlink()
+                    or not child.is_file()
+                    or f"{entry.name}/{child.name}" not in named
+                ):
                     strays.append(child)
         else:
             strays.append(entry)
-    manifest_path = root / "manifest.json"
-    if manifest_path.is_file() and not manifest_path.is_symlink():
-        try:
-            schema = json.loads(manifest_path.read_text(encoding="utf-8")).get("schema")
-        except (ValueError, AttributeError, UnicodeDecodeError):
-            schema = None
-        if schema != MANIFEST_SCHEMA:
-            strays.append(manifest_path)
     return strays
-
-
-def _clear_previous_store(root: Path) -> None:
-    (root / "manifest.json").unlink(missing_ok=True)
-    for name in _ROW_DIRECTORIES:
-        directory = root / name
-        if directory.is_dir():
-            for child in directory.iterdir():
-                child.unlink()
-            directory.rmdir()
-    for name in _TOP_FILES:
-        (root / name).unlink(missing_ok=True)
 
 
 def write_store(table: Table, root: Path | str) -> dict[str, Any]:
     """Write a table as a store under `root` and return its manifest.
 
     The table must pass `Table.check()`. `root` must be absent, empty, or hold only a
-    previous store's files (`manifest.json` with this manifest schema, `registry.json`,
-    `.gitignore`, and `*.parquet` files directly under `cases/`, `values/` and `bindings/`);
-    a previous store is replaced whole. Any other file or folder under `root`, or a
-    symbolic link, makes the write fail with `StoreError` before anything is removed.
-    Every file is built in memory before the old store is removed, and the manifest is
-    written last.
+    previous store's files (a crosscheck manifest, the files it lists, and crosscheck's
+    `.gitignore`). Symbolic links and unrelated files make the write fail with `StoreError`.
+    The replacement is staged beside `root` before moving the old store. If installation
+    fails, the old store is restored or its backup path is reported.
     """
     if not isinstance(table, Table):
         raise TypeError(f"write_store: expected a Table; got {type(table).__name__}")
     table.check()
-    root = Path(root)
-    if root.exists() and not root.is_dir():
-        raise StoreError(f"{root} exists and is not a directory")
-    if root.is_dir():
-        strays = _stray_paths(root)
-        if strays:
-            shown = ", ".join(str(p.relative_to(root)) for p in strays[:10])
-            more = f" and {len(strays) - 10} more" if len(strays) > 10 else ""
-            raise StoreError(
-                f"{root} holds files that are not a crosscheck store's ({shown}{more}); "
-                "write into an empty directory or a previous store"
-            )
+    root = Path(root).absolute()
     files = _store_files(table)
     manifest = _manifest(table, files)
     manifest_bytes = _json_bytes(manifest)
 
-    if root.is_dir():
-        _clear_previous_store(root)
-    root.mkdir(parents=True, exist_ok=True)
-    for name in _ROW_DIRECTORIES:
-        if any(path.startswith(name + "/") for path in files):
-            (root / name).mkdir()
-    for path, (_, data, _) in sorted(files.items()):
-        (root / path).write_bytes(data)
-    (root / ".gitignore").write_bytes(GITIGNORE.encode("ascii"))
-    (root / "manifest.json").write_bytes(manifest_bytes)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".crosscheck-", dir=root.parent))
+    staged = work / "new"
+    previous = work / "previous"
+    published = False
+    try:
+        staged.mkdir()
+        for path, (_, data, _) in sorted(files.items()):
+            output = staged / path
+            output.parent.mkdir(exist_ok=True)
+            output.write_bytes(data)
+        (staged / ".gitignore").write_bytes(GITIGNORE.encode("ascii"))
+        (staged / "manifest.json").write_bytes(manifest_bytes)
+
+        if root.is_symlink():
+            raise StoreError(f"{root} is a symbolic link")
+        if root.exists() and not root.is_dir():
+            raise StoreError(f"{root} exists and is not a directory")
+        try:
+            if root.is_dir():
+                strays = _stray_paths(root)
+                if strays:
+                    shown = ", ".join(str(p.relative_to(root)) for p in strays[:10])
+                    more = f" and {len(strays) - 10} more" if len(strays) > 10 else ""
+                    raise StoreError(
+                        f"{root} holds files that are not a crosscheck store's ({shown}{more}); "
+                        "write into an empty directory or a previous store"
+                    )
+                staged.chmod(stat.S_IMODE(root.stat().st_mode))
+                root.rename(previous)
+            staged.rename(root)
+        except OSError:
+            if previous.exists():
+                try:
+                    previous.rename(root)
+                except OSError as error:
+                    raise StoreError(
+                        f"Cannot restore {root}. Previous store is at {previous}."
+                    ) from error
+            raise
+        published = True
+    finally:
+        if published or not previous.exists():
+            shutil.rmtree(work)
     return manifest
 
 

@@ -85,6 +85,7 @@ from crosscheck.records import (
     Value,
     ValueStatus,
     ValueType,
+    key_of,
 )
 from crosscheck.registry import known_model, registry_id
 from crosscheck.table import IntegrityError, Table
@@ -188,9 +189,9 @@ class ExportResult:
 @dataclass(frozen=True)
 class RoundTrip:
     """The result of `check_round_trip`. `ok` is True only when nothing is missing, there are
-    no extra rows, no verdict differs, every stated count that can be recomputed equals its
-    recomputed value, and every top-level error row matches (`error_row_differences` is
-    empty)."""
+    no extra rows, the exported tolerance settings match, no verdict differs, every stated
+    count that can be recomputed equals its recomputed value, and every top-level error row
+    matches (`error_row_differences` is empty)."""
 
     ok: bool
     values_in_report: int
@@ -1197,6 +1198,18 @@ def export_report(
     Raises `UnsupportedReport` for anything it cannot read without guessing.
     """
     data, file_sha = _load(report)
+    return _export_loaded(
+        data, file_sha, source_uri, engine_links or {}, relative_tolerance_when_unstated
+    )
+
+
+def _export_loaded(
+    data: Mapping[str, Any],
+    file_sha: str | None,
+    source_uri: str,
+    engine_links: Mapping[str, Sequence[EngineLink]],
+    relative_tolerance_when_unstated: float | None,
+) -> ExportResult:
     shape = classify_report(data)
     held = _new_held(data, shape)
     if shape == "pairwise":
@@ -1206,7 +1219,7 @@ def export_report(
     else:
         _read_grid(data, held)
     try:
-        return _build(data, held, file_sha, source_uri, engine_links or {})
+        return _build(data, held, file_sha, source_uri, engine_links)
     except (RecordError, IntegrityError, ToleranceError) as error:
         raise UnsupportedReport("record_error", str(error).splitlines()[0]) from error
 
@@ -1645,11 +1658,10 @@ def check_round_trip(
 ) -> RoundTrip:
     """Check that `table` (default `result.table`) holds what the report holds.
 
-    It walks the report's case rows and top-level mismatch rows again, looks each compared
-    value up in the table (by case, quantity and the run of its engine column), recomputes
-    every comparison the report records with `crosscheck.tolerance.agree` under the table's
-    tolerance profile `result.profile_id`, and, when the evidence is full, recomputes the
-    counts the report's summary states (per leg, and for a grid also in total). A value row
+    It walks the report's case rows and top-level mismatch rows again and checks each
+    compared value at its original full row key. It checks that the tolerance profile
+    retains its exported method and rules, recomputes the recorded comparisons, and
+    checks the summary's counts when the evidence is full. A value row
     must also carry `producer="not_stated"`. Each row of the report's top-level `errors` must
     match an error its case row lists and a value row with status `error` (see
     `_error_row_differences`). Pass a table read back from a store to prove the stored rows.
@@ -1658,15 +1670,39 @@ def check_round_trip(
     columns = list(result.engine_runs)
     run_of = dict(result.engine_runs)
     notes: list[str] = list(result.notes)
-    profile = table.tolerance_profile(result.profile_id)
+    exported_profile = result.table.tolerance_profile(result.profile_id)
+    try:
+        profile = table.tolerance_profile(result.profile_id)
+    except KeyError:
+        profile = None
+    profile_matches = (
+        profile is not None
+        and profile.method == exported_profile.method
+        and {r.quantity: r for r in profile.rules}
+        == {r.quantity: r for r in exported_profile.rules}
+    )
+    if not profile_matches:
+        notes.append(
+            f"tolerance profile {result.profile_id!r} differs from the export or is absent"
+        )
+    if profile is None:
+        profile = exported_profile
     run_ids = set(run_of.values())
+    row_keys = {
+        (value.case_id, value.quantity, value.run): key_of(value)
+        for value in result.table.values
+        if value.run in run_ids
+    }
     rows: dict[tuple[str, str, str], Value] = {}
     errored: dict[tuple[str, str], set[str | None]] = {}
     row_count = 0
     for value in table.values:
         if value.run in run_ids:
-            rows[(value.case_id, value.quantity, value.run)] = value
             row_count += 1
+            key = (value.case_id, value.quantity, value.run)
+            if key_of(value) != row_keys.get(key):
+                continue
+            rows[key] = value
             if value.status is ValueStatus.error:
                 errored.setdefault((value.case_id, value.run), set()).add(value.status_detail)
     report_values, report_errors, report_verdicts = _walk_report(report, result.shape, columns)
@@ -1740,7 +1776,14 @@ def check_round_trip(
         legs_out.append(entry)
 
     checked = totals[0]
-    ok = not missing and extra_rows == 0 and not differences and counts_ok and not error_differences
+    ok = (
+        profile_matches
+        and not missing
+        and extra_rows == 0
+        and not differences
+        and counts_ok
+        and not error_differences
+    )
     if extra_rows:
         notes.append(
             f"{extra_rows} value rows of this export's runs trace to nothing in the report"
@@ -1888,22 +1931,25 @@ def _run_command(args: argparse.Namespace) -> int:
 
     path = Path(args.report)
     try:
-        result = export_report(
-            path,
-            source_uri=args.source_uri,
-            relative_tolerance_when_unstated=args.relative_tolerance_when_unstated,
+        report, file_sha = _load(path)
+        result = _export_loaded(
+            report, file_sha, args.source_uri, {}, args.relative_tolerance_when_unstated
         )
     except UnsupportedReport as error:
         print(f"crosscheck: unsupported report {path.name}: {error}", file=sys.stderr)
         return 1
-    try:
-        write_store(result.table, Path(args.out))
-        stored = read_store(Path(args.out))
-    except (StoreError, IntegrityError, RecordError) as error:
+    except OSError as error:
         print(f"crosscheck: {error}", file=sys.stderr)
         return 1
-    report = json.loads(path.read_bytes())
-    trip = check_round_trip(report, result, table=stored)
+    trip = check_round_trip(report, result)
+    if trip.ok:
+        try:
+            write_store(result.table, Path(args.out))
+            stored = read_store(Path(args.out))
+        except (StoreError, IntegrityError, RecordError, OSError) as error:
+            print(f"crosscheck: {error}", file=sys.stderr)
+            return 1
+        trip = check_round_trip(report, result, table=stored)
     for line in summary_lines(result, trip):
         print(line)
     return 0 if trip.ok else 1

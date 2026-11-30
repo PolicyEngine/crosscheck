@@ -54,6 +54,9 @@ def _amounts_agree(
         return math.isclose(left, right, rel_tol=rule.relative, abs_tol=rule.absolute)
     difference = abs(left - right)
     base = max(abs(left), abs(right))
+    if math.isinf(difference):
+        # The inputs are finite, so normalize before subtracting to avoid overflow.
+        return abs(left / base - right / base) <= rule.relative
     return difference <= rule.absolute or (base > 0 and difference / base <= rule.relative)
 
 

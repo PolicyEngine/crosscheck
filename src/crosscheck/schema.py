@@ -6,11 +6,12 @@ required, unknown fields are refused, enums become `enum` lists, `X | None` beco
 `anyOf [X, null]`, tuples become arrays, nested records sit under `$defs`, and the per-field
 text rules (ids, file ids, sha256 digests) become patterns.
 
-JSON Schema cannot state the rules that tie fields together. An answered value carries a
-value and keeps its raw text; only a person closes a ledger entry and an open entry has no
-closer; `who_errs` names only runs in `runs` and needs `law` or `issue`; a ledger cell that
-names a run names one of its entry's `runs`; keys are unique within a case's facts, a run's
-switches, a run's sources (by uri and role), a ledger entry's cells and a profile's rules.
+The generated schemas describe field types and field-level constraints. An answered value
+carries its parsed value and keeps its raw text. A closed ledger entry declares a person as
+its closer, and an open entry has no closer. `who_errs` names only runs in `runs` and needs
+`law` or `issue`. A ledger cell that names a run names one of its entry's `runs`. Keys are
+unique within a case's facts, a run's switches and sources (by uri and role), a ledger entry's
+cells and a profile's rules.
 Those rules live in each record's checks in `crosscheck.records`, so a document that passes
 `validate` can still fail `from_dict`. A record also stores a model's `releases` sorted,
 which the schema does not require of a document. Referential integrity across records (a

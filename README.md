@@ -35,7 +35,8 @@ Every record is a frozen dataclass. A record accepts an enum member or its strin
 | `LedgerEntry` | `id` | A cause of differences between runs: its kind, the runs and cells it covers (`LedgerCell`, which can name the run whose answer the cause moves and the size it predicts), citations to law, an issue link, who errs, and whether it is open or closed. |
 | `ToleranceProfile` | `id` | A named tolerance: a method and one `ToleranceRule` (absolute and relative) per quantity or for every quantity (`"*"`). |
 
-JSON Schema cannot state the rules that tie fields together, so the records enforce them:
+The generated JSON Schemas describe individual fields. The record constructors also enforce
+rules across fields.
 
 - A value carries a parsed answer exactly when its status is `answered`, and an answered value keeps the source's raw text.
 - No `Quantity`, `Value` or `Run` carries a tolerance.
@@ -113,7 +114,9 @@ Booleans and categories agree only when equal. `compare_runs(table, left_run, ri
 
 `write_store(table, root)` checks the table, writes every file and returns the manifest. It writes only into a root that is absent, empty or holds a previous store, and it gives byte-identical files for the same table under a fixed `pyarrow` version. `read_store(root)` checks every file against the manifest (sha256, bytes, rows and the table's content hash) and returns the table that `write_store` wrote, floats bit for bit. `check_manifest(root)` lists every difference, every missing file and every Parquet file the manifest does not list.
 
-Commit `manifest.json` and `registry.json`. Never commit the Parquet rows: the store's own `.gitignore` keeps them out, and the manifest's hashes let anyone who holds the rows check that they are the rows it describes.
+The store's `.gitignore` marks Parquet files as ignored. The manifest's hashes let readers
+check the files they hold. `registry.json` can also contain case identifiers, amounts and
+other case-level details in ledger entries.
 
 ```python
 from crosscheck import cell_status, compare_runs, read_store
@@ -148,7 +151,12 @@ crosscheck export axiom-oracles REPORT.json --out ROOT [--source-uri URI]
 
 `crosscheck.exporters.axiom_oracles` reads a comparison report from TheAxiomFoundation/axiom-oracles in one of three shapes: `pairwise` (a left and a right engine, with each case's matches and mismatches), `pairwise_rows` (one number per engine per row, with a row-level match) and `grid` (one number per engine per row, with one object per leg). It writes a run per engine side, a value per case, concept and side, a tolerance profile from the report's own numbers, a binding where the report keeps a model's inputs, and a ledger entry per disposition id. Any other shape raises `UnsupportedReport`, whose `reason` names why.
 
-The command writes the store, reads it back, and runs `check_round_trip`, which walks the report again and checks that every compared value sits in the rows, that every verdict the report records recomputes under the report's own tolerance, and that every stated count recomputes when the report holds every comparison. A report that keeps only its mismatches exports as partial evidence: the rows hold what the report holds, which is too little to recompute its match counts.
+The command runs `check_round_trip` before writing the store and again after reading it back.
+It checks compared values at their original row keys, checks that the exported tolerance
+profile survived, and recomputes the recorded verdicts. It recomputes the stated counts
+when the report holds full evidence.
+A report that keeps only its mismatches exports as partial evidence, which is too little to
+recompute its match counts.
 
 `evidence/axiom_oracles_round_trips.json` (which `scripts/axiom_oracles_census.py` writes) records a pass over the 294 files on axiom-oracles' `oracle-data` branch at commit `d536cb8a4c9ddb1b690af0ea2d17e73d287dd0b0`:
 

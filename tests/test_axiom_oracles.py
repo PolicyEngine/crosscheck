@@ -735,6 +735,34 @@ def test_a_report_value_changed_after_export_fails_the_round_trip() -> None:
     assert not trip.ok and len(trip.missing) == 1
 
 
+def test_a_value_moved_to_another_policy_world_fails_the_round_trip() -> None:
+    report = load("grid_three_engine.json")
+    result = export_report(report)
+    target = result.table.values[0]
+    other_world = next(w.id for w in result.table.policy_worlds if w.id != target.policy_world)
+    moved = replace(target, policy_world=other_world)
+    table = _swap_value(result.table, target, moved).check()
+
+    trip = check_round_trip(report, result, table=table)
+    assert not trip.ok and len(trip.missing) == 1 and trip.extra_rows == 1
+
+
+def test_a_changed_tolerance_fails_even_when_the_verdicts_match() -> None:
+    report = load("pairwise_full.json")
+    result = export_report(report)
+    profile = result.table.tolerance_profile(result.profile_id)
+    rules = tuple(
+        replace(rule, absolute=math.nextafter(rule.absolute, math.inf))
+        if rule.quantity == AMOUNT else rule
+        for rule in profile.rules
+    )
+    table = replace(result.table, tolerance_profiles=(replace(profile, rules=rules),))
+
+    trip = check_round_trip(report, result, table=table)
+    assert not trip.ok
+    assert not trip.verdict_differences
+
+
 # Shapes and gaps the exporter refuses
 
 
@@ -915,6 +943,22 @@ def test_cli_names_the_reason_for_an_unsupported_report(tmp_path: Path, capsys) 
     assert code == 1
     assert "comparison_not_supported" in capsys.readouterr().err
     assert not (tmp_path / "store").exists()
+
+
+def test_cli_preserves_an_existing_store_when_the_report_fails_its_round_trip(
+    tmp_path: Path, capsys
+) -> None:
+    report = load("pairwise_full.json")
+    root = tmp_path / "store"
+    original = export_report(report).table
+    write_store(original, root)
+    report["summary"]["match_count"] += 1
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+
+    assert main(["export", "axiom-oracles", str(path), "--out", str(root)]) == 1
+    assert "round trip FAILED" in capsys.readouterr().out
+    assert read_store(root) == original
 
 
 def test_cli_takes_a_relative_tolerance_for_reports_that_do_not_state_one(
