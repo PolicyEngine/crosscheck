@@ -39,7 +39,11 @@ Mapping
 - Kind words: the only kind word the tables use is "rules model"
   (`ModelKind.rules_model`); any other word raises `KeycheckError`.
 - `runs.csv`: `Run(id=run, model=<the table's id for the model>, release,
-  convention_files=(conventions,) when the cell is not empty, sources, note)`. `sources`
+  convention_files, switches, sources, note)`. `convention_files` holds each file the
+  `conventions` cell names (`CONVENTION_FILE`), once, in the cell's order; prose that names no
+  file ("none", "current law") gives none, so two runs never share a lineage because their
+  prose reads alike. The whole cell, when not empty, is the switch `CONVENTIONS_SWITCH`, which
+  lineage does not read. `sources`
   holds up to two entries, both with tool `KEYCHECK_TOOL`: the `source` cell as written,
   with role `RUN_SOURCE_ROLE` and no sha256 (runs.csv states none), when the cell is not
   empty; and answers.csv, with its sha256 and role `TABLE_SOURCE_ROLE`, on each run that
@@ -160,6 +164,7 @@ from crosscheck.records import (
     Run,
     ScopedNote,
     Source,
+    Switch,
     ToleranceProfile,
     ToleranceRule,
     Value,
@@ -255,6 +260,11 @@ RUNS_COLUMNS_EARLIER = (
 )
 # runs.csv columns the schema has no field for; the exporter checks them but does not hold them.
 RUNS_COLUMNS_NOT_HELD = ("inputs_from_other_runs", "shares_with_other_runs")
+# A file named in a runs.csv conventions cell: a path that ends in one of these extensions. The
+# key-check's own lineage rule (scripts/make_cell_status.py PY_PATH) reads only ".py" paths.
+CONVENTION_FILE = re.compile(r"[\w./-]+\.(?:py|ya?ml|json|toml|csv)\b")
+# The Run switch that holds the whole conventions cell.
+CONVENTIONS_SWITCH = "conventions"
 MODELS_COLUMNS = ("model", "kind", "maintainer", "lineage", "note")
 # The columns scripts/make_bindings.py writes, in its order (FIELDS in that script).
 BINDINGS_COLUMNS = (
@@ -525,9 +535,9 @@ SCHEMA_GAPS = (
     "not take), and the key-check also writes scope notes there for rows a model does not "
     "cover.",
     "Stretched: runs.csv conventions is prose that describes the conventions and settings a "
-    "run applied; Run.convention_files holds the whole text as one entry, so lineage reads "
-    "each distinct text as one convention file, and a text that says no convention applies "
-    "still yields a convention token.",
+    "run applied. Run.convention_files holds only the files the text names, and the whole text "
+    "is kept as the run's 'conventions' switch, which lineage does not read. Two runs that "
+    "apply one convention file share a lineage through it only when both texts name the file.",
     "Stretched: Binding.input_map_author_kind holds one kind, while the key-check's "
     "input_map_author text can name several authors in several roles (who wrote the map, "
     "who reviewed it, who applied fixes). The exporter writes ai_model when the text names "
@@ -657,6 +667,11 @@ def author_kind(text: str) -> AuthorKind:
     `AuthorKind.unknown`. No text gives `person`, `rules_model` or `harness`.
     """
     return AuthorKind.ai_model if AI_MODEL_NAME.search(text) else AuthorKind.unknown
+
+
+def _convention_files(text: str) -> tuple[str, ...]:
+    """Return each file a runs.csv conventions cell names, once, in the cell's order."""
+    return tuple(dict.fromkeys(CONVENTION_FILE.findall(text)))
 
 
 def _build(where: str, cls: type, **fields: Any) -> Any:
@@ -1201,7 +1216,12 @@ def export_keycheck(
                 id=row["run"],
                 model=model_ids[row["model"]],
                 release=row["release"] or None,
-                convention_files=(row["conventions"],) if row["conventions"] else (),
+                convention_files=_convention_files(row["conventions"]),
+                switches=(
+                    (Switch(name=CONVENTIONS_SWITCH, value=row["conventions"]),)
+                    if row["conventions"]
+                    else ()
+                ),
                 sources=tuple(sources),
                 note=row["note"],
             )
@@ -1520,16 +1540,18 @@ def project_runs(table: Table) -> list[dict[str, str]]:
     input's text), and `input_map_author` is the author text all its bindings carry; each is
     empty when the rows do not give one answer. `source` is the uri of the run's source with
     role `RUN_SOURCE_ROLE`. `inputs_from_other_runs` and `shares_with_other_runs` come back
-    empty: the schema has no field for them. A run with more than one convention file raises
-    `KeycheckError`: runs.csv holds one text.
+    empty: the schema has no field for them. `conventions` is the run's `CONVENTIONS_SWITCH`
+    switch. A run whose convention files are not the ones that text names raises
+    `KeycheckError`: runs.csv has no other place for them.
     """
     names = _keycheck_names(table)
     rows = []
     for run in table.runs:
-        if len(run.convention_files) > 1:
+        conventions = next((s.value for s in run.switches if s.name == CONVENTIONS_SWITCH), "")
+        if run.convention_files != _convention_files(conventions):
             raise KeycheckError(
-                f"run {run.id!r} has {len(run.convention_files)} convention files; runs.csv "
-                "holds one conventions text per run"
+                f"run {run.id!r} has the convention files {list(run.convention_files)}, which are "
+                f"not the ones its conventions text names; runs.csv holds only that text"
             )
         rows.append(
             {
@@ -1537,7 +1559,7 @@ def project_runs(table: Table) -> list[dict[str, str]]:
                 "model": names[run.model],
                 "release": "" if run.release is None else run.release,
                 "period": _run_period(table, run.id),
-                "conventions": run.convention_files[0] if run.convention_files else "",
+                "conventions": conventions,
                 "input_map": _run_input_map(table, run.id),
                 "input_map_author": _run_author(table, run.id),
                 "inputs_from_other_runs": "",

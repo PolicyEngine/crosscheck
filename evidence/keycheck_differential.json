@@ -683,7 +683,7 @@
     "models_with_another_id": 1,
     "runs_identical": false,
     "store_identical": true,
-    "table_sha256": "a12fe1f00ffbaaa320e34f885373ef255a24dab399d1b41a668b32e7d216dab8"
+    "table_sha256": "0114a3fbff4dcd141e3bbc2ddfeeba7d7d3628c805598ed44283c3a9feb89d3d"
   },
   "row_order_identical": {
     "answers.csv": false,
@@ -698,7 +698,7 @@
   "schema_gaps": [
     "Not stated: Value.producer. answers.csv does not say which values the model produced and which code outside the model computed, so every value carries 'not_stated'.",
     "Stretched: answers.csv unexpressed_facts becomes Binding.facts_not_taken, but the key-check's README defines the column more widely (facts a model took with a side effect, and readings of unstated facts the answer rests on, as well as facts it could not take), and the key-check also writes scope notes there for rows a model does not cover.",
-    "Stretched: runs.csv conventions is prose that describes the conventions and settings a run applied; Run.convention_files holds the whole text as one entry, so lineage reads each distinct text as one convention file, and a text that says no convention applies still yields a convention token.",
+    "Stretched: runs.csv conventions is prose that describes the conventions and settings a run applied. Run.convention_files holds only the files the text names, and the whole text is kept as the run's 'conventions' switch, which lineage does not read. Two runs that apply one convention file share a lineage through it only when both texts name the file.",
     "Stretched: Binding.input_map_author_kind holds one kind, while the key-check's input_map_author text can name several authors in several roles (who wrote the map, who reviewed it, who applied fixes). The exporter writes ai_model when the text names an AI model and unknown otherwise; it never infers a person from the text.",
     "Derived: runs.csv period. Run has no policy world field, so the exporter keeps the period only on the run's values and bindings (as the policy world us.<period>) and project_runs reads it back from them.",
     "Derived: runs.csv input_map and input_map_author. Run has no input map field, so the exporter spreads the run-level text over every binding of the run (layers as Binding.input_maps, 'shared from' parts as BorrowedInput, the author as Binding.input_map_author) and project_runs rebuilds them from the run's bindings.",
@@ -781,6 +781,6 @@
     "tolerance_profiles": 0,
     "values": 5400
   },
-  "table_sha256": "29f94c038848858495c4b09968062abe3f6e098b5f15aa8a9b9519213668358f",
+  "table_sha256": "a04a93b6316113c108e044c3c88099e8d19ddaaa15ee34b252c4ef645286f9bb",
   "written_by": "scripts/keycheck_differential.py"
 }

@@ -333,7 +333,7 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
 
     No answered subject: no status and every list empty. Otherwise the candidates are `pool`
     (or, when None, the runs that answered in the cell), less the subject; lineage is the
-    naive partition of the subject and the candidates under the cell's case and quantity.
+    naive partition of every run in the table under the cell's case and quantity.
     Among answered candidates: an AI run that disagrees flags the cell; a run of the
     subject's lineage counts for nothing; an AI run of another lineage counts for nothing
     else; any other run is set aside when a closed entry names it as erring in the cell
@@ -349,7 +349,8 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
     if pool is None:
         pool = [r.id for r in table.runs if answered(value_at(table, r.id, cell))]
     candidates = sorted(set(pool) - {subject})
-    parts = naive_partition(table, [subject, *candidates], case=cell[:3], quantity=cell[3])
+    every_run = [r.id for r in table.runs]
+    parts = naive_partition(table, every_run, case=cell[:3], quantity=cell[3])
     own = next(part for part in parts if subject in part)
     covering = [entry for entry in table.ledger if covers(entry, cell)]
     closed = [entry for entry in covering if entry.status is EntryStatus.closed]
@@ -901,7 +902,7 @@ def test_cell_status_follows_the_spec_for_every_cell_and_subject(table, data):
         for run in table.runs:
             check_cell_status(table, run.id, cell, profile, pool)
     # The same table with a run that answers nothing but shares a token with each of two
-    # runs: by default it is no candidate, so it must not join their lineages.
+    # runs: it is no evidence, but it joins their lineages.
     bridged = with_a_silent_bridge(data, table)
     for cell in cells:
         for run in table.runs:
@@ -943,11 +944,8 @@ def check_cell_status(table: Table, subject: str, cell, profile, pool) -> None:
     counted = (*report.agreeing, *report.disagreeing, *report.set_aside)
     assert len(counted) == len(set(counted))
     if counted:
-        if pool is None:
-            candidates = [r.id for r in table.runs if answered(value_at(table, r.id, cell))]
-        else:
-            candidates = list(pool)
-        parts = lineage.lineages(table, [subject, *candidates], case=cell[:3], quantity=cell[3])
+        every_run = [r.id for r in table.runs]
+        parts = lineage.lineages(table, every_run, case=cell[:3], quantity=cell[3])
         own = next(part for part in parts if subject in part)
         for run_id in counted:
             assert table.model(table.run(run_id).model).kind not in AI_MODEL_KINDS

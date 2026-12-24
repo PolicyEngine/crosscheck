@@ -217,7 +217,7 @@ def test_a_shared_map_in_another_case_does_not_link_this_cell():
     assert report.status is CellStatus.resting_on_one_model and report.same_lineage == ("tx1",)
 
 
-def test_lineage_passes_only_through_the_candidate_runs():
+def test_lineage_passes_through_runs_that_the_runs_argument_leaves_out():
     bindings = [
         Binding(case_set="cs", case_id="c1", policy_world="w", run="subj", input_maps=("m",)),
         Binding(case_set="cs", case_id="c1", policy_world="w", run="bridge", input_maps=("m",)),
@@ -233,8 +233,9 @@ def test_lineage_passes_only_through_the_candidate_runs():
     linked = status(table, runs=["ax1", "bridge"])  # subj ~ bridge (map) ~ ax1 (convention)
     assert linked.same_lineage == ("ax1",)
     assert linked.status is CellStatus.resting_on_one_model
-    narrowed = status(table, runs=["ax1"])
-    assert narrowed.status is CellStatus.reproduced and narrowed.agreeing == ("ax1",)
+    narrowed = status(table, runs=["ax1"])  # leaving bridge out does not remove the link
+    assert narrowed.same_lineage == ("ax1",) and narrowed.agreeing == ()
+    assert narrowed.status is CellStatus.resting_on_one_model
 
 
 def _bridged(bridge_values):
@@ -250,21 +251,40 @@ def _bridged(bridge_values):
     return make({"subj": 100.0, "ax1": 100.0}, values=bridge_values, bindings=bindings, runs=runs)
 
 
-def test_default_candidates_are_the_runs_that_answered_in_the_cell():
-    silent = _bridged([])
-    assert status(silent).agreeing == ("ax1",)
-    assert status(silent).status is CellStatus.reproduced
-    other_world = _bridged([value("bridge", 100.0, world="w0")])
-    assert status(other_world).status is CellStatus.reproduced
-    other_quantity = _bridged([value("bridge", 5.0, quantity="credit")])
-    assert status(other_quantity).status is CellStatus.reproduced
+def test_a_run_with_no_answer_in_the_cell_still_links_lineages_and_is_no_evidence():
+    tables = {
+        "no value": _bridged([]),
+        "another world": _bridged([value("bridge", 100.0, world="w0")]),
+        "another quantity": _bridged([value("bridge", 5.0, quantity="credit")]),
+    }
     for word in ("error", "not_covered", "refused", "unparsed"):
-        failed = _bridged([value("bridge", None, status=word)])
-        assert status(failed).status is CellStatus.reproduced, word
+        tables[word] = _bridged([value("bridge", None, status=word)])
+    for name, table in tables.items():
+        report = status(table)
+        assert report.status is CellStatus.resting_on_one_model, name
+        assert report.same_lineage == ("ax1",) and report.agreeing == (), name
     answered = _bridged([value("bridge", 100.0)])
     report = status(answered)
     assert report.same_lineage == ("ax1", "bridge")
     assert report.status is CellStatus.resting_on_one_model
+
+
+def test_an_input_borrowed_from_a_run_with_no_answer_joins_the_lenders_lineage():
+    """The subject borrows from a lender that did not answer; the witness shares its engine."""
+    runs = (*RUNS, Run(id="lender", model="tx"))
+    borrowed = Binding(
+        case_set="cs",
+        case_id="c1",
+        policy_world="w",
+        run="subj",
+        inputs_from_runs=(BorrowedInput(run="lender", what="AGI"),),
+    )
+    answers = {"subj": 100.0, "tx1": 100.0}
+    table = make(answers, bindings=[borrowed], runs=runs)
+    for report in (status(table), status(table, runs=[r.id for r in runs])):
+        assert report.status is CellStatus.resting_on_one_model
+        assert report.same_lineage == ("tx1",) and report.agreeing == ()
+    assert status(make(answers, runs=runs)).status is CellStatus.reproduced  # without the loan
 
 
 # AI models flag and never support or contest

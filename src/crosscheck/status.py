@@ -10,7 +10,9 @@ person has ruled in the ledger:
 - `resting_on_one_model`: no run of another lineage (not an AI model) answered, leaving out
   the runs a closed ledger entry sets aside.
 
-Runs that share the subject's lineage count for nothing, and an AI model's answer never
+Lineage covers every run the table declares, whether or not it answered in the cell: a run
+with no answer is no evidence, but the dependencies it shows are still there. Runs that share
+the subject's lineage count for nothing, and an AI model's answer never
 supports or contests a cell: when it disagrees, it flags the cell for review. Only a closed
 ledger entry changes a status, and only a person closes an entry (the records enforce it),
 so an entry an AI author opened changes no status until a person closes it.
@@ -133,8 +135,9 @@ def cell_status(
     `cell` is (case set, case id, policy world, quantity, entity); only values in that
     policy world count. The candidate runs are `runs` when given; when `runs` is None they
     are the runs that hold an answered value in the cell. The subject is never its own
-    candidate. Lineage is computed over the subject and the candidates, scoped to the
-    cell's case and quantity, so a link between two runs passes only through candidates.
+    candidate. `runs` limits which answers count, never which links do: lineage is computed
+    over every run the table declares, scoped to the cell's case and quantity, so a run that
+    did not answer, or that `runs` leaves out, still links the runs it shares a token with.
 
     Each candidate that answered lands in at most one of `agreeing`, `disagreeing`,
     `set_aside` and `same_lineage`, and an AI-model candidate that disagrees also lands in
@@ -179,10 +182,15 @@ def cell_status(
     else:
         pool = set(runs)
     candidates = sorted(pool - {subject_run})
+    for run_id in candidates:
+        table.run(run_id)  # an unknown run raises KeyError
     case_set, case_id, world, quantity_id, _ = cell
     quantity = table.quantity(quantity_id)
     parts = lineages(
-        table, [subject_run, *candidates], case=(case_set, case_id, world), quantity=quantity_id
+        table,
+        [run.id for run in table.runs],
+        case=(case_set, case_id, world),
+        quantity=quantity_id,
     )
     own_part = next(part for part in parts if subject_run in part)
     open_entries, closed_entries, erring = _covering_entries(table, cell)

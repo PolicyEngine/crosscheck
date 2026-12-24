@@ -31,6 +31,7 @@ from crosscheck.exporters.keycheck import (
     RUNS_COLUMNS_EARLIER,
     SCHEMA_GAPS,
     TABLE_SOURCE_ROLE,
+    WITHIN_ONE_DOLLAR,
     KeycheckError,
     author_kind,
     bindings_path,
@@ -43,8 +44,17 @@ from crosscheck.exporters.keycheck import (
     project_runs,
 )
 from crosscheck.lineage import lineages
-from crosscheck.records import AuthorKind, ModelKind, Source, ValueStatus, ValueType
+from crosscheck.records import (
+    AuthorKind,
+    CellStatus,
+    ModelKind,
+    Source,
+    Switch,
+    ValueStatus,
+    ValueType,
+)
 from crosscheck.registry import KNOWN_MODELS, TOOL_NAMES, known_model
+from crosscheck.status import cell_status
 from crosscheck.store import read_store
 from crosscheck.table import IntegrityError, Table
 
@@ -404,7 +414,9 @@ def test_runs_keep_their_cells_and_two_sources(table):
     beta = table.run("beta-2.0-2026")
     assert beta.release == "2.0"
     assert beta.view == ""
-    assert beta.convention_files == ("Beta's current law; exact=True",)
+    assert beta.convention_files == ()  # the text names no file
+    assert beta.switches == (Switch(name="conventions", value="Beta's current law; exact=True"),)
+    assert table.run("alpha-1.0-2026").convention_files == ("conv/alpha.py",)
     assert beta.note == 'Two passes, the second with "quotes"'
     assert beta.sources == (
         Source(tool=KEYCHECK_TOOL, uri="results/beta/beta_2026.csv", role=RUN_SOURCE_ROLE),
@@ -413,6 +425,62 @@ def test_runs_keep_their_cells_and_two_sources(table):
         ),
     )
     assert table.run("alpha-1.1-2025").convention_files == ()
+    assert table.run("alpha-1.1-2025").switches == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "files"),
+    [
+        ("none", ()),
+        ("Model 6.9.0's current law; exact=True; state 0", ()),
+        ("b/x.py, then a-1.yaml; b/x.py again (see c.json).", ("b/x.py", "a-1.yaml", "c.json")),
+    ],
+)
+def test_only_the_files_a_conventions_cell_names_become_convention_files(tmp_path, text, files):
+    results = copy_results(tmp_path)
+    match = {"run": "beta-2.0-2026"}
+    set_cell(results, "runs.csv", RUNS_COLUMNS, match, "conventions", text)
+    table = export_keycheck(results)
+    assert table.run("beta-2.0-2026").convention_files == files
+    (row,) = [r for r in project_runs(table) if r["run"] == "beta-2.0-2026"]
+    assert row["conventions"] == text  # the whole cell comes back
+
+
+def _three_model_status(directory: Path, conventions: str):
+    """Alpha 1200, Beta 1000 and Gamma 1200 on one cell; Alpha and Beta state `conventions`."""
+    directory.mkdir()
+    models = (("policyengine-us", 1200, conventions), ("taxcalc", 1000, conventions))
+    models = (*models, ("taxsim", 1200, ""))
+    model = dict.fromkeys(MODELS_COLUMNS, "") | {"kind": "rules model", "maintainer": "x"}
+    run = dict.fromkeys(RUNS_COLUMNS, "") | {"period": "2026"}
+    answer = dict.fromkeys(ANSWERS_COLUMNS, "")
+    answer |= {"case_set": "s", "case_id": "c", "period": "2026", "quantity": "q", "status": "ok"}
+    write_rows(
+        directory / "models.csv",
+        MODELS_COLUMNS,
+        [model | {"model": m, "lineage": f"engine-{m}"} for m, _, _ in models],
+    )
+    write_rows(
+        directory / "runs.csv",
+        RUNS_COLUMNS,
+        [run | {"run": f"run-{m}", "model": m, "conventions": text} for m, _, text in models],
+    )
+    write_rows(
+        directory / "answers.csv",
+        ANSWERS_COLUMNS,
+        [answer | {"run": f"run-{m}", "model": m, "value": str(x)} for m, x, _ in models],
+    )
+    cell = ("s", "c", WORLD_2026, "q", "")
+    return cell_status(export_keycheck(directory), "run-policyengine-us", cell, WITHIN_ONE_DOLLAR)
+
+
+def test_conventions_prose_two_runs_share_hides_no_disagreement(tmp_path):
+    for i, text in enumerate(("", "none", "none: current law")):
+        report = _three_model_status(tmp_path / str(i), text)
+        assert report.status is CellStatus.contested, text
+        assert report.disagreeing == ("run-taxcalc",) and report.same_lineage == (), text
+    shared_file = _three_model_status(tmp_path / "file", "the rules of conv/a.py")
+    assert shared_file.same_lineage == ("run-taxcalc",)
 
 
 def test_the_answers_source_names_the_tables_location():
@@ -592,9 +660,9 @@ def test_projection_refuses_what_the_tables_cannot_hold(table):
     with pytest.raises(KeycheckError, match="entity"):
         project_answers(with_entity)
     run = table.runs[0]
-    two_files = dataclasses.replace(run, convention_files=("a.py", "b.py"))
+    unnamed = dataclasses.replace(run, convention_files=("a.py", "b.py"))
     with pytest.raises(KeycheckError, match="convention files"):
-        project_runs(dataclasses.replace(table, runs=(two_files,) + table.runs[1:]))
+        project_runs(dataclasses.replace(table, runs=(unnamed,) + table.runs[1:]))
     two_sources = dataclasses.replace(
         run,
         sources=(

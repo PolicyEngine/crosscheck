@@ -65,7 +65,7 @@ A ledger entry's cause is one of:
 
 Two tools that describe one model in their own words would build two different records. `crosscheck.registry` gives each model one record (`known_model(id, releases)`) and translates each tool's own names (`registry_id(tool, name)`, `tool_name(tool, id)`). Both exporters take their models from it, so their tables merge. Where no source names a model's maintainer, the registry writes `not recorded`.
 
-PolicyEngine's US and UK packages, and a source that names PolicyEngine without its country package, are three registry ids with one engine, `policyengine`. A wrong split would let one PolicyEngine run count as another lineage for a PolicyEngine cell; a wrong join only costs a reproduction.
+PolicyEngine's US and UK packages, and a source that names PolicyEngine without its country package, are three registry ids with one engine, `policyengine`. A wrong split would let one PolicyEngine run count as another lineage for a PolicyEngine cell. A wrong join has a cost too: a run joined to the subject's lineage counts for nothing, so the join can lose a reproduction, and it can hide a disagreement and turn a contested cell into a reproduced one.
 
 ## Cell status
 
@@ -75,7 +75,7 @@ PolicyEngine's US and UK packages, and a source that names PolicyEngine without 
 - `contested`: at least one run of another lineage, not an AI model, disagrees; or a closed ledger entry names the subject run as erring in the cell.
 - `resting_on_one_model`: no run of another lineage, not an AI model, answered.
 
-By default the candidates are the runs that hold an answer in the cell. The report lists the runs behind the status: `agreeing`, `disagreeing`, `same_lineage` (runs that share the subject's lineage, which count for nothing), `flagged_by` (AI-model runs that answered and disagree) and `set_aside`, with the ids of the open and closed ledger entries that cover the cell. An AI model's answer never supports or contests a cell; when it disagrees, it flags the cell for review.
+By default the candidates are the runs that hold an answer in the cell; `runs=` names others. Only a candidate that answered counts as evidence. Lineage covers every run the table declares, so a run with no answer, or one that `runs=` leaves out, still links the runs it shares a token with. The report lists the runs behind the status: `agreeing`, `disagreeing`, `same_lineage` (runs that share the subject's lineage, which count for nothing), `flagged_by` (AI-model runs that answered and disagree) and `set_aside`, with the ids of the open and closed ledger entries that cover the cell. An AI model's answer never supports or contests a cell; when it disagrees, it flags the cell for review.
 
 Only a closed ledger entry changes a status, and only a person closes one. A closed entry names a run as erring in a cell when the run is in the entry's `who_errs` and one of the entry's cells for that cell names the run, or names no run. crosscheck sets a run named that way aside whether it agrees with the subject or not: its answer neither supports nor contests the cell. An open entry, whoever wrote it, changes nothing but the list of open entries.
 
@@ -86,7 +86,7 @@ No status says more than what other runs did. Two runs of separate lineages can 
 1. Each run carries tokens: `engine:` for its model's engine and every engine it links to, `conv:` for each convention file, `run:` for itself, and every token of the run it derives from.
 2. Its bindings add `map:` for each input map layer and `run:` for each run it borrowed an input from, unless the binding says the input does not bear on the answer or names only other quantities.
 3. Two runs share a lineage directly when their tokens meet; within a run set, lineage is the transitive closure of that, and links pass only through runs in the set.
-4. `lineages(table, run_ids, case=..., quantity=...)` returns the partition, and `cell_status` scopes it to the cell's case and quantity.
+4. `lineages(table, run_ids, case=..., quantity=...)` returns the partition, and `cell_status` calls it over every run in the table, scoped to the cell's case and quantity.
 
 crosscheck computes lineage from runs and bindings; no model record states it.
 
