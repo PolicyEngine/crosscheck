@@ -24,6 +24,7 @@ import sys
 import tempfile
 from collections import Counter
 from dataclasses import fields
+from datetime import datetime, timezone
 from pathlib import Path
 
 from crosscheck.exporters.axiom_oracles import census_file, export_report
@@ -38,7 +39,7 @@ NAMED = (
 DEFAULT_OUT = Path(__file__).resolve().parent.parent / "evidence" / "axiom_oracles_round_trips.json"
 
 
-def source_commit(directory: Path) -> str | None:
+def _git_commit(directory: Path) -> str | None:
     """The commit the data directory's checkout is at, or None when git cannot say."""
     try:
         found = subprocess.run(
@@ -86,6 +87,12 @@ def merge_check(paths: list[Path]) -> dict:
 
 
 def census(directory: Path, work_dir: Path, commit: str | None) -> dict:
+    commit = commit or _git_commit(directory)
+    if not commit:
+        raise ValueError("Cannot identify the source commit. Supply --source-commit.")
+    crosscheck_commit = _git_commit(Path(__file__).resolve().parent)
+    if not crosscheck_commit:
+        raise ValueError("Run this script from a crosscheck Git checkout.")
     files = sorted(directory.glob("*.json"))
     entries = []
     for i, path in enumerate(files, 1):
@@ -124,6 +131,8 @@ def census(directory: Path, work_dir: Path, commit: str | None) -> dict:
         if name in by_name
     }
     return {
+        "date": datetime.now(timezone.utc).date().isoformat(),
+        "crosscheck_commit": crosscheck_commit,
         "schema": "crosscheck.evidence.axiom_oracles_round_trips.v1",
         "source": {
             "repository": "TheAxiomFoundation/axiom-oracles",
@@ -149,11 +158,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.data_dir.is_dir():
         parser.error(f"{args.data_dir} is not a directory")
-    commit = args.source_commit or source_commit(args.data_dir)
     if args.work_dir is not None:
         Path(args.work_dir).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.work_dir) as work:
-        evidence = census(args.data_dir, Path(work), commit)
+        evidence = census(args.data_dir, Path(work), args.source_commit)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n")
     totals = evidence["totals"]

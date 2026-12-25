@@ -26,8 +26,8 @@ cells, so the script records only how many differences there are and in which co
 lineage section names runs and counts tokens by kind without their text, and the status
 comparison counts cells by the key-check's status words and leaves out case, cause and
 quantity ids. The source commit comes from `--source-commit`, else from `git rev-parse HEAD`
-run in RESULTS_DIR, else it is recorded as null. `--interim` records that the tables at that
-commit are interim.
+run in RESULTS_DIR. The script stops if neither is available. `--interim` marks the tables
+as interim.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -179,6 +180,12 @@ def build_evidence(
     interim: bool = False,
 ) -> dict[str, Any]:
     """Run the differential and the lineage pass; return the evidence (no household values)."""
+    commit = commit or _git_commit(results)
+    if not commit:
+        raise ValueError("Cannot identify the source commit. Supply --source-commit.")
+    crosscheck_commit = _git_commit(Path(__file__).resolve().parent)
+    if not crosscheck_commit:
+        raise ValueError("Run this script from a crosscheck Git checkout.")
     result = differential(results, work_dir=work_dir)
     as_written = export_keycheck(results, models="as_written")
     if as_written.content_sha256() != result["table_sha256"]:
@@ -191,13 +198,15 @@ def build_evidence(
     source: dict[str, Any] = {
         "repository": repository,
         "ref": ref,
-        "commit": commit if commit is not None else _git_commit(results),
+        "commit": commit,
         "interim": interim,
         "files": _file_facts(results),
     }
     if interim:
         source["interim_note"] = INTERIM_NOTE
     return {
+        "date": datetime.now(timezone.utc).date().isoformat(),
+        "crosscheck_commit": crosscheck_commit,
         "schema": EVIDENCE_SCHEMA,
         "written_by": "scripts/keycheck_differential.py",
         "crosscheck_version": crosscheck.__version__,

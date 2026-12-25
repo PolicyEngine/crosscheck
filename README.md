@@ -146,7 +146,7 @@ crosscheck export <tool> ...     run an exporter (below)
 
 ## Exporters
 
-Both exporters write `not_stated` as every value's producer, because neither source says which values the model itself produced and which code outside the model computed. Their test fixtures are synthetic: invented ids and numbers in the real shapes. The files under `evidence/` hold counts, hashes and run ids from passes over the real sources, and no value from them.
+Both exporters write `not_stated` as every value's producer, because neither source says which values the model itself produced and which code outside the model computed. Their test fixtures are synthetic: invented ids and numbers in the real shapes.
 
 ### axiom-oracles comparison reports
 
@@ -163,17 +163,6 @@ when the report holds full evidence.
 A report that keeps only its mismatches exports as partial evidence, which is too little to
 recompute its match counts.
 
-`evidence/axiom_oracles_round_trips.json` (which `scripts/axiom_oracles_census.py` writes) records a pass over the 294 files on axiom-oracles' `oracle-data` branch at commit `d536cb8a4c9ddb1b690af0ea2d17e73d287dd0b0`:
-
-| Outcome | Files |
-|---|---:|
-| Not a comparison report | 24 |
-| Exported with full evidence; every value, verdict and stated count recomputes | 109 |
-| Exported with partial evidence; every held value and verdict recomputes | 46 |
-| Unsupported, with a reason | 115 |
-
-The 109 comprise 49 pairwise reports, 49 grids and 11 row grids. Across the 155 exports the rows hold 25,204 report values, and 12,719 verdicts recompute with no difference. Of the 115 unsupported reports, 91 hold no compared values, 11 name an engine the registry does not know, 7 state no relative tolerance for an amount, 3 repeat a case row, 2 use a comparison kind other than amount or eligibility, and 1 compares several outputs within one concept. All 155 exports merge into one table that passes `Table.check()` (349 runs, 8 models).
-
 ### Key-check tables
 
 ```
@@ -182,22 +171,9 @@ crosscheck export keycheck RESULTS_DIR --out ROOT [--source-uri URI] [--models r
 
 `crosscheck.exporters.keycheck` reads the `answers.csv`, `runs.csv` and `models.csv` tables of PolicyEngine/policybench-key-check, with `bindings.csv`, `causes.csv` and `cause_cells.csv` when they exist. The key-check built those tables by hand before this schema existed, so they test the schema. `differential` exports the tables, writes and reads a store, projects the rows back to the tables' columns and compares them cell by cell; `SCHEMA_GAPS` names every place where the tables and the schema do not meet.
 
-`evidence/keycheck_differential.json` (which `scripts/keycheck_differential.py` writes) records the differential on branch `key-check-v1` at commit `127804602d9e8e9ec5fd70839111cb3aa45dfc28`. The key-check marks every table there interim, so each figure below describes that commit only, and none is a finding about any model's answers.
+### Local evidence
 
-- The tables hold 5,400 answers, 9 runs, 3 models, 900 bindings and 31 causes. Every cell of `answers.csv` and `models.csv` comes back, and the table survives the store unchanged.
-- All 1,893 cells that differ sit in seven columns the schema does not hold: `records_sent`, `model_itemizes`, `unexpressed_facts` and `map_computed` in `bindings.csv`, and `input_map`, `inputs_from_other_runs` and `shares_with_other_runs` in `runs.csv`.
-- The 31 causes become ledger entries with 177 cells. Their ids, kinds, summaries, law citations, authors and statuses come back exactly. Five columns of `causes.csv` have no field (`release_or_build`, `fixed_in`, `law_figure`, `who_is_right`, `evidence`), as does `answerer` in `cause_cells.csv`. The exporter never infers who errs from prose, so no entry names a run as erring.
-- The file lists 23 schema gaps in all.
-
-The bindings say where a borrowed input bears on the answer, so lineage differs by case. Among the tax year 2026 runs, the Tax-Calculator and TAXSIM runs form one lineage apart from the PolicyEngine runs in 91 of 100 cases, and all six runs form one lineage in the other 9. The Tax-Calculator and TAXSIM runs share an input map layer in every case, so they never count as two lineages.
-
-`compare_cell_status` sets the key-check's own hand-built status for 500 cells beside the status crosscheck computes. The two agree on 444 cells and differ on 56, each for a named rule:
-
-- 36 cells: crosscheck joins two runs' lineages where one takes an input the other computed, and does so for every quantity of the case, because `bindings.csv` names no quantity for the input. The key-check joins runs only on a shared engine, convention file or input map file, and marks a reproduction that rests on the borrowed amount on the income tax lines.
-- 16 cells: one run of the other lineage agrees and another stands apart. The key-check calls the cell reproduced; crosscheck calls it contested until a person closes a ledger entry that names the run standing apart.
-- 5 cells: the key-check contests a cell on its cause entries or on the board's exclusion records, even where a run of another lineage agrees. Every cause entry is open, and in crosscheck an open entry changes no status.
-
-One cell falls under two of those rules.
+Run `scripts/axiom_oracles_census.py DATA_DIR` or `scripts/keycheck_differential.py RESULTS_DIR` with Python from a crosscheck checkout. Each writes a local JSON report under `evidence/` with the UTC date, the source commit and the crosscheck commit. Supply `--source-commit SHA` for data outside its source checkout. Otherwise the script reads Git HEAD at the data directory. Use clean checkouts so the commits describe the files. Keep generated reports out of this change.
 
 ## Invariants and their tests
 
