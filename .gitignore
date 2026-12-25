@@ -10,3 +10,5 @@ build/
 # Rows live outside git; manifests of their hashes live inside it.
 *.parquet
 /rows/
+# Reports the scripts write from the real sources.
+/evidence/

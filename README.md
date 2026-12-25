@@ -65,22 +65,24 @@ A ledger entry's cause is one of:
 
 Two tools that describe one model in their own words would build two different records. `crosscheck.registry` gives each model one record (`known_model(id, releases)`) and translates each tool's own names (`registry_id(tool, name)`, `tool_name(tool, id)`). Both exporters take their models from it, so their tables merge. Where no source names a model's maintainer, the registry writes `not recorded`.
 
-PolicyEngine's US and UK packages, and a source that names PolicyEngine without its country package, are three registry ids with one engine, `policyengine`. A wrong split would let one PolicyEngine run count as another lineage for a PolicyEngine cell. A wrong join has a cost too: a run joined to the subject's lineage counts for nothing, so the join can lose a reproduction, and it can hide a disagreement and turn a contested cell into a reproduced one.
+PolicyEngine's US and UK packages, and a source that names PolicyEngine without its country package, are three registry ids with one engine, `policyengine`. A wrong split would let one PolicyEngine run count as another lineage for a PolicyEngine cell. A wrong join has a cost too. Two models that wrongly share an engine id can't reproduce each other, and a disagreement between them doesn't contest either one. The cell report lists such a disagreement under `same_lineage_disagreeing`.
 
 ## Cell status
 
 `cell_status(table, subject_run, cell, profile)` gives one run's answer in one cell a status. It computes the status on read and stores nothing:
 
-- `contested` when an eligible answer disagrees or a closed ledger entry names the subject as erring in this cell.
-- `reproduced` when an eligible answer agrees and the cell is uncontested.
+- `contested` when a run that may contest the subject disagrees, or a closed ledger entry names the subject as erring in this cell.
+- `reproduced` when a run that may support the subject agrees and the cell is not contested.
 - `resting_on_one_model` otherwise.
 
-Only runs that answered this cell can supply evidence. `runs=` restricts those candidates. It leaves both lineage checks unchanged.
+Only runs that answered this cell can count. `runs=` limits which of them do, and changes no link between runs.
 
-- An agreement counts only if the run is independent of the subject across the whole table. Even a silent run can reveal a shared dependency.
-- A disagreement counts unless the link to the subject passes entirely through runs that answered this cell and their sources. Follow derivations and relevant borrowed inputs recursively. A gate or tool link in an unrelated case set cannot hide dissent.
+- A run may support the subject only when no chain of links (next section) joins the two. The chain may pass through any run of the table, even one with no answer.
+- A run may contest the subject unless one engine computed both answers: the model's own engine, an engine that hosts it, or an engine of a run it derives from.
 
-The report lists eligible answers under `agreeing` and `disagreeing`. It lists answers excluded by the applicable lineage check under `same_lineage`. AI answers never support or contest a cell. AI disagreements appear in `flagged_by`. The report also lists runs `set_aside` by the ledger and the open and closed entries covering the cell.
+What two runs share can explain why they agree. It doesn't by itself explain why they differ. So a shared convention file, input map, borrowed input, tool or gate rules out support and leaves a disagreement standing. A third run never hides a disagreement between two others, whether it is an AI run that used both engines as tools, a run gated against both or a run that borrowed from both.
+
+The report lists the runs that count under `agreeing` and `disagreeing`, and those that lineage keeps from counting under `same_lineage`. `same_lineage_disagreeing` names the runs among them that disagree, AI runs aside, so a reader can see each disagreement that was left out. AI answers never support or contest a cell. AI disagreements appear in `flagged_by`. The report also lists runs `set_aside` by the ledger and the open and closed entries covering the cell.
 
 Only a closed ledger entry changes a status, and only a person closes one. A closed entry names a run as erring in a cell when the run is in the entry's `who_errs` and one of the entry's cells for that cell names the run, or names no run. crosscheck sets a run named that way aside whether it agrees with the subject or not: its answer neither supports nor contests the cell. An open entry, whoever wrote it, changes nothing but the list of open entries.
 
@@ -91,7 +93,8 @@ No status says more than what other runs did. Two runs of separate lineages can 
 1. Each run carries tokens: `engine:` for its model's engine and every engine it links to, `conv:` for each convention file, `run:` for itself, and every token of the run it derives from.
 2. Its bindings add `map:` for each input map layer and `run:` for each run it borrowed an input from, unless the binding says the input does not bear on the answer or names only other quantities.
 3. Two runs share a lineage directly when their tokens meet; within a run set, lineage is the transitive closure of that, and links pass only through runs in the set.
-4. `lineages(table, run_ids, case=..., quantity=...)` returns the partition, and `cell_status` uses both run sets above with the same case and quantity.
+4. `lineages(table, run_ids, case=..., quantity=...)` returns the partition.
+5. For support, `cell_status` links runs by these tokens and by those of every run they derive from or borrowed from. It counts a lender's own loans whatever quantities they name, because the table does not say which of them lie behind the input it lent.
 
 crosscheck computes lineage from runs and bindings; no model record states it.
 
@@ -169,11 +172,11 @@ recompute its match counts.
 crosscheck export keycheck RESULTS_DIR --out ROOT [--source-uri URI] [--models registry|as_written]
 ```
 
-`crosscheck.exporters.keycheck` reads the `answers.csv`, `runs.csv` and `models.csv` tables of PolicyEngine/policybench-key-check, with `bindings.csv`, `causes.csv` and `cause_cells.csv` when they exist. The key-check built those tables by hand before this schema existed, so they test the schema. `differential` exports the tables, writes and reads a store, projects the rows back to the tables' columns and compares them cell by cell; `SCHEMA_GAPS` names every place where the tables and the schema do not meet.
+`crosscheck.exporters.keycheck` reads the `answers.csv`, `runs.csv` and `models.csv` tables of PolicyEngine/policybench-key-check, with `bindings.csv`, `causes.csv` and `cause_cells.csv` when they exist. The key-check built those tables by hand before this schema existed, so they test the schema. When `bindings.csv` exists, it must hold a row for each case and run of `answers.csv`, and name each lender that `runs.csv` names; otherwise the export stops. `differential` exports the tables, writes and reads a store, projects the rows back to the tables' columns and compares them cell by cell; `SCHEMA_GAPS` names every place where the tables and the schema do not meet.
 
 ### Local evidence
 
-Run `scripts/axiom_oracles_census.py DATA_DIR` or `scripts/keycheck_differential.py RESULTS_DIR` with Python from a crosscheck checkout. Each writes a local JSON report under `evidence/` with the UTC date, the source commit and the crosscheck commit. Supply `--source-commit SHA` for data outside its source checkout. Otherwise the script reads Git HEAD at the data directory. Use clean checkouts so the commits describe the files. Keep generated reports out of this change.
+Run `scripts/axiom_oracles_census.py DATA_DIR` or `scripts/keycheck_differential.py RESULTS_DIR` with Python from a crosscheck checkout. Each writes a local JSON report under `evidence/` with the UTC date, the source commit and the crosscheck commit. Supply `--source-commit SHA` for data outside its source checkout. Otherwise the script reads Git HEAD at the data directory. Use clean checkouts so the commits describe the files. Git ignores `evidence/`.
 
 ## Invariants and their tests
 
@@ -186,7 +189,7 @@ Each invariant has Hypothesis property tests in `tests/test_properties.py`, over
 | Lineage is symmetric and transitive within a run set, and equals the closure of direct sharing. | `test_lineage_tokens_are_the_ones_the_spec_lists`, `test_lineages_partition_the_run_set`, `test_lineages_are_the_transitive_closure_of_direct_sharing`, `test_same_lineage_is_reflexive_symmetric_and_transitive`, `test_a_shared_token_never_splits_a_lineage` |
 | A tolerance profile changes no stored value, and widening one never turns agreement into disagreement. | `test_comparing_under_a_profile_changes_no_stored_value`, `test_widening_a_profile_never_turns_agreement_into_disagreement`, `test_compare_runs_agrees_exactly_where_the_profile_rule_says` |
 | Only a person closes a ledger entry. | `test_only_a_person_closes_a_ledger_entry`, `test_no_record_holds_an_entry_closed_by_anyone_but_a_person` |
-| A cell status is one of three words; AI answers only flag dissent, and lineage excludes evidence under the two rules above; an open ledger entry changes no status; closing one moves only the runs it names. | `test_cell_status_follows_the_spec_for_every_cell_and_subject`, `test_an_open_ledger_entry_changes_no_cell_status`, `test_closing_an_entry_moves_only_the_runs_it_names` |
+| A cell status is one of three words; AI answers only flag disagreements, and lineage keeps runs from counting under the two rules above; no added run hides a disagreement between others; an open ledger entry changes no status; closing one moves only the runs it names. | `test_cell_status_follows_the_spec_for_every_cell_and_subject`, `test_a_run_no_other_run_rests_on_hides_no_disagreement`, `test_an_open_ledger_entry_changes_no_cell_status`, `test_closing_an_entry_moves_only_the_runs_it_names` |
 | The content hash ignores build order. | `test_build_order_changes_no_hash_and_no_file` |
 | Merge is commutative and associative, and joins a model's release lists. | `test_merge_is_commutative_and_associative`, `test_a_merge_lists_the_union_of_each_models_releases`, `test_tables_that_differ_only_in_releases_merge_into_their_union` |
 
@@ -208,6 +211,9 @@ Tests that read the real sources skip unless `CROSSCHECK_AXIOM_ORACLES_DATA` (a 
 - No inference of who errs. The exporters read `who_errs` from no prose, so every exported ledger entry is open and names nobody; the ledger is a first cut.
 - No input map, policy world or period on a run. A run-level input map lives on the run's bindings, and a run with no rows loses its law year.
 - No field that says which quantities a borrowed input bears on unless the source states them; without that, the input joins lineages for every quantity of the case.
+- No contest between two runs of one engine. When two releases of one model disagree, or a model and an emulator that runs on its engine, neither contests the other. The report names the disagreement under `same_lineage_disagreeing`.
+- No reading of `shares_with_other_runs` in a key-check `runs.csv`. The export command prints how many runs fill it in. A link that only this column states keeps no agreement from counting.
+- No check of the run-level `input_map` in `runs.csv` against `bindings.csv`. When both exist, the exporter reads the bindings.
 - Key-check convention text is free-form. The exporter ignores clauses starting with `none` or `does not apply` up to a semicolon or newline. It recognizes simple paths ending in `.py`, `.yaml`, `.yml`, `.json`, `.toml` or `.csv` and folds `./` and repeated internal slashes. Other negations, references in prose, mixed clauses and paths with spaces can mislead it. It does not resolve `..`, symlinks, case or Windows paths.
 - No quantity registry across tools: each exporter names its own quantities, with each model's own names as aliases.
 - No comparison kinds beyond amounts and exact equality, no output within a concept, and no sub-row within a case; the exporter refuses reports that need them.
