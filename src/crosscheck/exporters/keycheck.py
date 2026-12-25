@@ -9,7 +9,7 @@ crosscheck existed (its `scripts/build_answers.py` writes answers.csv and its
   `RUNS_COLUMNS_EARLIER` (the key-check's earlier layout) reads as if `input_map_author`,
   `inputs_from_other_runs` and `shares_with_other_runs` were empty;
 - `models.csv`: one row per model (`MODELS_COLUMNS`);
-- `bindings.csv` (optional): one row per case and run (`BINDINGS_COLUMNS`);
+- `bindings.csv` (optional): one row per case and run of answers.csv (`BINDINGS_COLUMNS`);
 - `causes.csv` and `cause_cells.csv` (optional, together): one row per cause of a
   disagreement (`CAUSES_COLUMNS`), and one row per cause, case, quantity, table and answerer
   that the cause moves (`CAUSE_CELLS_COLUMNS`). The key-check's `scripts/causes/
@@ -80,7 +80,10 @@ Mapping
   run, with `what` the part's text and `bears_on_answer` None, since `runs.csv` does not say
   for which cases the input bears on the answer. A later part that says anything else raises
   `KeycheckError`: crosscheck has no field for it. `input_map_author` is the run's cell.
-- Bindings, from `bindings.csv` (when it exists): one binding per row. A layer id joins each
+- Bindings, from `bindings.csv` (when it exists): one binding per row. Each case and run that
+  `answers.csv` names, answered or not, needs a row, and a run that takes an input from
+  another run by `runs.csv` needs at least one row that names the lender; else
+  `KeycheckError`, for a link that `runs.csv` states would be lost. A layer id joins each
   " on " part of `input_map` with the matching part of `input_map_version` as
   "<map>@<version>". `input_map_author` is the row's cell. A non-empty
   `inputs_from_other_runs` cell must end "computed by <run id>" or "computed by run <run
@@ -483,12 +486,12 @@ DIFFERENCE_RULES: Mapping[str, str] = MappingProxyType(
         "borrowed_input_lineage": (
             "crosscheck joins two runs' lineages where one takes an input that the other "
             "computed, unless the binding says the input does not bear on the answer "
-            "(crosscheck.lineage); bindings.csv names no quantity for the input, so the join "
-            "holds for every quantity of the case. The key-check joins runs only on a shared "
-            "engine, convention file or input-map file (scripts/make_cell_status.py "
-            "lineage_groups) and marks a reproduction that rests on the key run's state and "
-            "local tax amount instead (status_detail key_salt_amount_itemized, on the income "
-            "tax lines only)."
+            "(crosscheck.lineage), and counts no agreement between them; bindings.csv names no "
+            "quantity for the input, so this holds for every quantity of the case. The key-check "
+            "joins runs only on a shared engine, convention file or input-map file "
+            "(scripts/make_cell_status.py lineage_groups) and marks a reproduction that rests on "
+            "the key run's state and local tax amount instead (status_detail "
+            "key_salt_amount_itemized, on the income tax lines only)."
         ),
         "open_entry_contests": (
             "The key-check contests a cell on its cause entries and on the board's exclusion "
@@ -1125,7 +1128,8 @@ def export_keycheck(
     Raises `KeycheckError` for anything the exporter cannot place without guessing: a header
     other than the expected one, an unknown kind or status word, a row whose model or period
     disagrees with `runs.csv`, a repeated key, a value that is not a decimal number, an
-    input map part it cannot read, a lending run that two columns name differently, in
+    input map part it cannot read, a lending run that two columns name differently or that
+    bindings.csv leaves out, a case and run of answers.csv with no row in bindings.csv, in
     registry mode a model the registry does not name, and in the cause tables an unknown
     kind or entry status, a cell whose run, table, case or quantity the other tables do not
     hold, an answerer paired with two runs in one table or with none in its law years, and
@@ -1334,6 +1338,24 @@ def export_keycheck(
                 "input_map_author_kind": author_kind(row["input_map_author"]),
                 "inputs_from_runs": borrowed,
             }
+        for case_set, case_id, world, run_id in notes:
+            if (case_set, case_id, world, run_id) not in base:
+                raise KeycheckError(
+                    f"bindings.csv holds no row for case {case_id!r} of {case_set!r} and run "
+                    f"{run_id!r}, which answers.csv names; without one, the run's map layers and "
+                    "borrowed inputs for the case would be lost"
+                )
+        lenders_in_bindings: dict[str, set[str]] = {}
+        for (_, _, _, run_id), fields in base.items():
+            found = lenders_in_bindings.setdefault(run_id, set())
+            found.update(item.run for item in fields["inputs_from_runs"])
+        for run_id, found in lenders_in_bindings.items():
+            lender = stated_lenders[run_id]
+            if lender is not None and lender not in found:
+                raise KeycheckError(
+                    f"runs.csv says run {run_id!r} takes an input from {lender!r}, but no row of "
+                    "bindings.csv takes one"
+                )
     else:
         parsed = {
             run_id: _parse_input_map(
@@ -2524,6 +2546,10 @@ def compare_cell_status(
 def _export_command(args: argparse.Namespace) -> int:
     try:
         table = export_keycheck(args.results_dir, source_uri=args.source_uri, models=args.models)
+        sharing = sum(
+            row["shares_with_other_runs"] != ""
+            for row in _runs_rows(_read_runs(Path(args.results_dir)))
+        )
         manifest = write_store(table, Path(args.out))
     except (KeycheckError, RecordError, IntegrityError, StoreError, OSError) as error:
         print(f"crosscheck export keycheck: {error}", file=sys.stderr)
@@ -2534,6 +2560,11 @@ def _export_command(args: argparse.Namespace) -> int:
         f"{len(table.cases)} cases, {len(table.runs)} runs and {len(table.models)} models "
         f"to {args.out}."
     )
+    if sharing:
+        print(
+            f"Not exported: runs.csv shares_with_other_runs, which {sharing} run(s) fill in. A "
+            "link that only this column states keeps no agreement from counting."
+        )
     print(f"table_sha256 {manifest['table_sha256']}")
     return 0
 
