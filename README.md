@@ -71,11 +71,16 @@ PolicyEngine's US and UK packages, and a source that names PolicyEngine without 
 
 `cell_status(table, subject_run, cell, profile)` gives one run's answer in one cell a status. It computes the status on read and stores nothing:
 
-- `reproduced`: at least one run of another lineage, not an AI model, agrees, and none disagrees.
-- `contested`: at least one run of another lineage, not an AI model, disagrees; or a closed ledger entry names the subject run as erring in the cell.
-- `resting_on_one_model`: no run of another lineage, not an AI model, answered.
+- `contested` when an eligible answer disagrees or a closed ledger entry names the subject as erring in this cell.
+- `reproduced` when an eligible answer agrees and the cell is uncontested.
+- `resting_on_one_model` otherwise.
 
-By default the candidates are the runs that hold an answer in the cell; `runs=` names others. Only a candidate that answered counts as evidence. Lineage covers every run the table declares, so a run with no answer, or one that `runs=` leaves out, still links the runs it shares a token with. The report lists the runs behind the status: `agreeing`, `disagreeing`, `same_lineage` (runs that share the subject's lineage, which count for nothing), `flagged_by` (AI-model runs that answered and disagree) and `set_aside`, with the ids of the open and closed ledger entries that cover the cell. An AI model's answer never supports or contests a cell; when it disagrees, it flags the cell for review.
+Only runs that answered this cell can supply evidence. `runs=` restricts those candidates. It leaves both lineage checks unchanged.
+
+- An agreement counts only if the run is independent of the subject across the whole table. Even a silent run can reveal a shared dependency.
+- A disagreement counts unless the link to the subject passes entirely through runs that answered this cell and their sources. Follow derivations and relevant borrowed inputs recursively. A gate or tool link in an unrelated case set cannot hide dissent.
+
+The report lists eligible answers under `agreeing` and `disagreeing`. It lists answers excluded by the applicable lineage check under `same_lineage`. AI answers never support or contest a cell. AI disagreements appear in `flagged_by`. The report also lists runs `set_aside` by the ledger and the open and closed entries covering the cell.
 
 Only a closed ledger entry changes a status, and only a person closes one. A closed entry names a run as erring in a cell when the run is in the entry's `who_errs` and one of the entry's cells for that cell names the run, or names no run. crosscheck sets a run named that way aside whether it agrees with the subject or not: its answer neither supports nor contests the cell. An open entry, whoever wrote it, changes nothing but the list of open entries.
 
@@ -86,7 +91,7 @@ No status says more than what other runs did. Two runs of separate lineages can 
 1. Each run carries tokens: `engine:` for its model's engine and every engine it links to, `conv:` for each convention file, `run:` for itself, and every token of the run it derives from.
 2. Its bindings add `map:` for each input map layer and `run:` for each run it borrowed an input from, unless the binding says the input does not bear on the answer or names only other quantities.
 3. Two runs share a lineage directly when their tokens meet; within a run set, lineage is the transitive closure of that, and links pass only through runs in the set.
-4. `lineages(table, run_ids, case=..., quantity=...)` returns the partition, and `cell_status` calls it over every run in the table, scoped to the cell's case and quantity.
+4. `lineages(table, run_ids, case=..., quantity=...)` returns the partition, and `cell_status` uses both run sets above with the same case and quantity.
 
 crosscheck computes lineage from runs and bindings; no model record states it.
 
@@ -205,7 +210,7 @@ Each invariant has Hypothesis property tests in `tests/test_properties.py`, over
 | Lineage is symmetric and transitive within a run set, and equals the closure of direct sharing. | `test_lineage_tokens_are_the_ones_the_spec_lists`, `test_lineages_partition_the_run_set`, `test_lineages_are_the_transitive_closure_of_direct_sharing`, `test_same_lineage_is_reflexive_symmetric_and_transitive`, `test_a_shared_token_never_splits_a_lineage` |
 | A tolerance profile changes no stored value, and widening one never turns agreement into disagreement. | `test_comparing_under_a_profile_changes_no_stored_value`, `test_widening_a_profile_never_turns_agreement_into_disagreement`, `test_compare_runs_agrees_exactly_where_the_profile_rule_says` |
 | Only a person closes a ledger entry. | `test_only_a_person_closes_a_ledger_entry`, `test_no_record_holds_an_entry_closed_by_anyone_but_a_person` |
-| A cell status is one of three words; neither an AI model nor a run of the subject's lineage supports or contests a cell; an open ledger entry changes no status; closing one moves only the runs it names. | `test_cell_status_follows_the_spec_for_every_cell_and_subject`, `test_an_open_ledger_entry_changes_no_cell_status`, `test_closing_an_entry_moves_only_the_runs_it_names` |
+| A cell status is one of three words; AI answers only flag dissent, and lineage excludes evidence under the two rules above; an open ledger entry changes no status; closing one moves only the runs it names. | `test_cell_status_follows_the_spec_for_every_cell_and_subject`, `test_an_open_ledger_entry_changes_no_cell_status`, `test_closing_an_entry_moves_only_the_runs_it_names` |
 | The content hash ignores build order. | `test_build_order_changes_no_hash_and_no_file` |
 | Merge is commutative and associative, and joins a model's release lists. | `test_merge_is_commutative_and_associative`, `test_a_merge_lists_the_union_of_each_models_releases`, `test_tables_that_differ_only_in_releases_merge_into_their_union` |
 

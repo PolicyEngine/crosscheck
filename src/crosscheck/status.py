@@ -10,12 +10,9 @@ person has ruled in the ledger:
 - `resting_on_one_model`: no run of another lineage (not an AI model) answered, leaving out
   the runs a closed ledger entry sets aside.
 
-Lineage covers every run the table declares, whether or not it answered in the cell: a run
-with no answer is no evidence, but the dependencies it shows are still there. Runs that share
-the subject's lineage count for nothing, and an AI model's answer never
-supports or contests a cell: when it disagrees, it flags the cell for review. Only a closed
-ledger entry changes a status, and only a person closes an entry (the records enforce it),
-so an entry an AI author opened changes no status until a person closes it.
+Any link in the table can rule out support. Only links through runs that answered the
+cell and their sources can rule out dissent. AI answers only flag disagreements.
+Only a person can close a ledger entry. Open entries never change status.
 
 A closed entry names a run as erring in a cell when the run is in the entry's `who_errs` and
 one of the entry's cells has the cell's key and names that run, or names no run. A run named
@@ -56,8 +53,7 @@ class CellReport:
       apart from those in `set_aside`;
     - `disagreeing`: runs of another lineage, not AI models, that answered and disagree,
       apart from those in `set_aside`;
-    - `same_lineage`: runs that answered and share the subject's lineage (they count for
-      nothing);
+    - `same_lineage`: answers excluded by the lineage rule for agreement or disagreement;
     - `flagged_by`: AI-model runs that answered and disagree (a flag for review, never
       support or contest);
     - `set_aside`: runs of another lineage, not AI models, that answered and that a closed
@@ -122,6 +118,29 @@ def _covering_entries(
     return tuple(opened), tuple(closed), frozenset(erring)
 
 
+def _with_sources(
+    table: Table, answers: set[str], case: tuple[str, str, str], quantity: str
+) -> set[str]:
+    """Follow dependencies upstream only, including silent lenders and parents."""
+    members = answers.copy()
+    pending = list(answers)
+    while pending:
+        current = pending.pop()
+        parent = table.run(current).derives_from
+        sources = {parent} if parent is not None else set()
+        binding = table.binding(*case, current)
+        if binding is not None:
+            sources.update(
+                loan.run
+                for loan in binding.inputs_from_runs
+                if loan.bears_on_answer is not False
+                and (not loan.quantities or quantity in loan.quantities)
+            )
+        pending.extend(sources - members)
+        members.update(sources)
+    return members
+
+
 def cell_status(
     table: Table,
     subject_run: str,
@@ -135,15 +154,15 @@ def cell_status(
     `cell` is (case set, case id, policy world, quantity, entity); only values in that
     policy world count. The candidate runs are `runs` when given; when `runs` is None they
     are the runs that hold an answered value in the cell. The subject is never its own
-    candidate. `runs` limits which answers count, never which links do: lineage is computed
-    over every run the table declares, scoped to the cell's case and quantity, so a run that
-    did not answer, or that `runs` leaves out, still links the runs it shares a token with.
+    candidate. `runs` selects evidence without changing either lineage. For agreements
+    consider all runs. For disagreements consider all answers in this cell and follow
+    their derivations and relevant loans recursively. Both use this case and quantity.
 
     Each candidate that answered lands in at most one of `agreeing`, `disagreeing`,
     `set_aside` and `same_lineage`, and an AI-model candidate that disagrees also lands in
     `flagged_by`:
 
-    - a run of the subject's lineage goes to `same_lineage`, whatever its kind;
+    - a run linked under the applicable rule goes to `same_lineage`, whatever its kind;
     - an AI-model run of another lineage never lands in `agreeing`, `disagreeing` or
       `set_aside`;
     - any other run goes to `set_aside` when a closed ledger entry names it as erring in
@@ -177,22 +196,20 @@ def cell_status(
     if not _answered(subject_value):
         return CellReport(None, subject_run, (), (), (), (), (), (), ())
 
-    if runs is None:
-        pool = {r.id for r in table.runs if _answered(_value_at(table, r.id, cell))}
-    else:
-        pool = set(runs)
+    answers = {r.id for r in table.runs if _answered(_value_at(table, r.id, cell))}
+    pool = answers if runs is None else set(runs)
     candidates = sorted(pool - {subject_run})
     for run_id in candidates:
         table.run(run_id)  # an unknown run raises KeyError
-    case_set, case_id, world, quantity_id, _ = cell
+    case, quantity_id = cell[:3], cell[3]
     quantity = table.quantity(quantity_id)
-    parts = lineages(
-        table,
-        [run.id for run in table.runs],
-        case=(case_set, case_id, world),
-        quantity=quantity_id,
-    )
-    own_part = next(part for part in parts if subject_run in part)
+
+    def subject_group(members: Iterable[str]) -> frozenset[str]:
+        parts = lineages(table, members, case=case, quantity=quantity_id)
+        return next(part for part in parts if subject_run in part)
+
+    all_links = subject_group(r.id for r in table.runs)
+    answer_links = subject_group(_with_sources(table, answers, case, quantity_id))
     open_entries, closed_entries, erring = _covering_entries(table, cell)
 
     agreeing, disagreeing, same, flagged, set_aside = [], [], [], [], []
@@ -204,7 +221,7 @@ def cell_status(
         is_ai = table.model(table.run(run_id).model).kind in AI_MODEL_KINDS
         if is_ai and not agrees:
             flagged.append(run_id)
-        if run_id in own_part:
+        if run_id in (all_links if agrees else answer_links):
             same.append(run_id)
         elif is_ai:
             continue
