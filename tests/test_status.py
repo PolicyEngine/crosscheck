@@ -646,13 +646,13 @@ def test_scoped_loan_through_a_parent_and_a_silent_lender(scope):
         )
 
     table = make(
-        {"child": 2.0, "tx1": 1.0},
+        {"child": 2.0, "tx1": 2.0},
         runs=runs,
         bindings=[loan("parent", "ax1", scope), loan("ax1", "tx1", "tax")],
     )
     report = cell_status(table, "child", CELL, "exact", runs=["tx1"])
     assert report.status is (
-        CellStatus.resting_on_one_model if scope == "tax" else CellStatus.contested
+        CellStatus.resting_on_one_model if scope == "tax" else CellStatus.reproduced
     )
 
 
@@ -724,15 +724,14 @@ def test_a_run_that_shares_a_map_with_one_and_a_file_with_the_other_hides_no_dis
         assert report.disagreeing == ("ax1",)
 
 
-# How the dissenter "ax1", the subject "subj" or both come to rest on one thing.
-DEPENDENT = {
+# How "ax1" and "subj", two runs of different engines, come to share something.
+SHARING = {
     "it borrows from the subject": ((), (loans("ax1", "subj"),)),
     "the subject borrows from it": ((), (loans("subj", "ax1"),)),
     "both borrow from one run": ((), (loans("ax1", "calc1"), loans("subj", "calc1"))),
     "it borrows from a run of the subject's engine": ((), (loans("ax1", "same"),)),
     "it borrows from an AI run that used the subject's engine": ((), (loans("ax1", "ait1"),)),
     "it borrows through a second lender": ((), (loans("ax1", "book1"), loans("book1", "subj"))),
-    "it derives from the subject": (({"id": "ax1", "derives_from": "subj"},), ()),
     "it derives from a borrower": (
         ({"id": "ax1", "derives_from": "bridge"},),
         (loans("bridge", "subj"),),
@@ -741,16 +740,53 @@ DEPENDENT = {
         ({"id": "ax1", "convention_files": ("k",)}, {"id": "subj", "convention_files": ("k",)}),
         (),
     ),
+    "both take one input map": (
+        (),
+        tuple(
+            Binding(case_set="cs", case_id="c1", policy_world="w", run=r, input_maps=("m",))
+            for r in ("ax1", "subj")
+        ),
+    ),
+    "it is gated against the subject's engine": (
+        ({"id": "ax1", "engines": tools("eng-pe", role="gate")},),
+        (),
+    ),
+    "it uses the subject's engine as a tool": (({"id": "ax1", "engines": tools("eng-pe")},), ()),
+}
+# How the two come to be computed by one engine.
+ONE_ENGINE = {
+    "it derives from the subject": {"id": "ax1", "derives_from": "subj"},
+    "it derives from a run of the subject's engine": {"id": "ax1", "derives_from": "same"},
+    "the subject's engine hosts it": {"id": "ax1", "engines": tools("eng-pe", role="host")},
 }
 
 
-@pytest.mark.parametrize("name", DEPENDENT)
-def test_a_run_that_depends_on_what_the_subject_depends_on_counts_for_nothing(name):
-    changes, bindings = DEPENDENT[name]
+def with_changes(*changes):
     changed = {c["id"]: c for c in changes}
-    runs = tuple(dataclasses.replace(r, **changed.get(r.id, {})) for r in RUNS)
+    return tuple(dataclasses.replace(r, **changed.get(r.id, {})) for r in RUNS)
+
+
+@pytest.mark.parametrize("name", SHARING)
+def test_what_two_engines_share_rules_out_support_and_hides_no_disagreement(name):
+    """What two runs share can explain why they agree. It can't explain why they differ."""
+    changes, bindings = SHARING[name]
+    runs = with_changes(*changes)
+    for subject, other in (("subj", "ax1"), ("ax1", "subj")):
+        same = make({"subj": 100.0, "ax1": 100.0}, runs=runs, bindings=bindings)
+        report = cell_status(same, subject, CELL, "exact")
+        assert report.status is CellStatus.resting_on_one_model
+        assert report.same_lineage == (other,)
+        apart = make({"subj": 100.0, "ax1": 90.0}, runs=runs, bindings=bindings)
+        report = cell_status(apart, subject, CELL, "exact")
+        assert report.status is CellStatus.contested
+        assert report.disagreeing == (other,) and report.same_lineage == ()
+
+
+@pytest.mark.parametrize("name", ONE_ENGINE)
+def test_a_run_of_the_subjects_own_engine_counts_for_nothing(name):
+    runs = with_changes(ONE_ENGINE[name])
     for answer in (100.0, 90.0):
-        table = make({"subj": 100.0, "ax1": answer}, runs=runs, bindings=bindings)
+        table = make({"subj": 100.0, "ax1": answer}, runs=runs)
         for subject, other in (("subj", "ax1"), ("ax1", "subj")):
             report = cell_status(table, subject, CELL, "exact")
             assert report.status is CellStatus.resting_on_one_model
@@ -759,8 +795,7 @@ def test_a_run_that_depends_on_what_the_subject_depends_on_counts_for_nothing(na
 
 def test_support_that_rests_on_the_subject_through_a_lenders_own_loan_never_counts():
     """ax1 borrows an input from calc1, and calc1 took an input from the subject. calc1's loan
-    names another quantity, but it may lie behind what calc1 lent, so ax1 is no support. An
-    ax1 that disagrees still contests: the loan does not show that it rests on the subject."""
+    names another quantity, but it may lie behind what calc1 lent, so ax1 is no support."""
 
     def loan(borrower, lender, quantity):
         return Binding(
@@ -775,8 +810,6 @@ def test_support_that_rests_on_the_subject_through_a_lenders_own_loan_never_coun
     agreeing = status(make({"subj": 100.0, "ax1": 100.0}, bindings=bindings))
     assert agreeing.status is CellStatus.resting_on_one_model
     assert agreeing.same_lineage == ("ax1",)
-    differing = status(make({"subj": 100.0, "ax1": 90.0}, bindings=bindings))
-    assert differing.status is CellStatus.contested
     # The borrower's own loan names the quantities it bears on: one for "credit" is no link here.
     own = status(make({"subj": 100.0, "ax1": 100.0}, bindings=(loan("ax1", "subj", "credit"),)))
     assert own.status is CellStatus.reproduced

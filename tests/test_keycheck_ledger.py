@@ -670,13 +670,13 @@ def test_compare_on_the_bindings_path_names_the_rule_behind_each_difference(tmp_
         reproduced__reproduced=1,
         reproduced__resting_on_one_model=1,
         contested__reproduced=1,
-        resting_on_one_model__contested=1,
-        resting_on_one_model__resting_on_one_model=4,
+        resting_on_one_model__contested=2,
+        resting_on_one_model__resting_on_one_model=3,
         resting_on_one_model__no_status=1,
     )
-    assert (report["same_status"], report["different_status"]) == (5, 4)
+    assert (report["same_status"], report["different_status"]) == (4, 5)
     assert report["classes"] == [
-        # case_a income: beta itemizes on alpha's amount there, so crosscheck joins the two.
+        # case_a income: beta itemizes on alpha's amount there, so its agreement is no support.
         a_class(
             REPRODUCED,
             RESTING,
@@ -695,14 +695,15 @@ def test_compare_on_the_bindings_path_names_the_rule_behind_each_difference(tmp_
             {"credit_line": 1},
             reasons={"turns_on_unstated_fact": 1},
         ),
-        # case_c income: beta disagrees and nothing sets it aside.
+        # case_a credit and case_c income: beta disagrees and nothing sets it aside. The input
+        # it took from alpha in case_a can't explain why the two differ.
         a_class(
             RESTING,
             CONTESTED,
             ["apart_runs_without_agreement"],
-            1,
-            {"no_other_run_takes_a_fact": 1},
-            {"income_tax_line": 1},
+            2,
+            {"no_other_run_takes_a_fact": 2},
+            {"credit_line": 1, "income_tax_line": 1},
         ),
         # case_c payroll: alpha publishes no value there.
         a_class(
@@ -715,7 +716,7 @@ def test_compare_on_the_bindings_path_names_the_rule_behind_each_difference(tmp_
         ),
     ]
     assert report["cells_by_rule"] == {
-        "apart_runs_without_agreement": 1,
+        "apart_runs_without_agreement": 2,
         "borrowed_input_lineage": 1,
         "open_entry_contests": 1,
         "subject_not_answered": 1,
@@ -735,7 +736,8 @@ def test_compare_on_the_runs_path_joins_beta_to_alpha_in_every_case():
     assert report["confusion"] == confusion(
         reproduced__resting_on_one_model=2,
         contested__resting_on_one_model=1,
-        resting_on_one_model__resting_on_one_model=5,
+        resting_on_one_model__contested=2,
+        resting_on_one_model__resting_on_one_model=3,
         resting_on_one_model__no_status=1,
     )
     assert [
@@ -743,6 +745,7 @@ def test_compare_on_the_runs_path_joins_beta_to_alpha_in_every_case():
     ] == [
         (REPRODUCED, RESTING, ["borrowed_input_lineage"], 2),
         (CONTESTED, RESTING, ["borrowed_input_lineage", "open_entry_contests"], 1),
+        (RESTING, CONTESTED, ["apart_runs_without_agreement"], 2),
         (RESTING, NO_STATUS, ["subject_not_answered"], 1),
     ]
     assert report["other_lineage_runs_match_without_borrowed_links"] == 8
@@ -875,8 +878,8 @@ def test_a_closed_entry_that_names_the_apart_run_sets_it_aside(tmp_path):
     ledger = tuple(closed if e.id == entry.id else e for e in table.ledger)
     report = compare_cell_status(results, table=dataclasses.replace(table, ledger=ledger))
     # case_c income: beta, set aside, no longer contests the cell, as the key-check holds.
-    assert report["confusion"][RESTING][RESTING] == 5
-    assert report["different_status"] == 3
+    assert report["confusion"][RESTING][RESTING] == 4
+    assert report["different_status"] == 4
     assert report["cells_a_closed_entry_covers"] == 1
     assert report["cells_an_open_entry_covers"] == 4
 

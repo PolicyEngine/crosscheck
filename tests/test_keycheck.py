@@ -491,8 +491,10 @@ def test_conventions_prose_two_runs_share_hides_no_disagreement(tmp_path):
         report = _three_model_status(tmp_path / str(i), text)
         assert report.status is CellStatus.contested, text
         assert report.disagreeing == ("run-taxcalc",) and report.same_lineage == (), text
+    # Nor does a file that both apply: it can't explain why two engines differ.
     shared_file = _three_model_status(tmp_path / "file", "the rules of conv/a.py")
-    assert shared_file.same_lineage == ("run-taxcalc",)
+    assert shared_file.status is CellStatus.contested
+    assert shared_file.disagreeing == ("run-taxcalc",) and shared_file.same_lineage == ()
 
 
 def test_the_answers_source_names_the_tables_location():
@@ -1259,7 +1261,7 @@ def test_evidence_script_writes_counts_and_hashes_only(tmp_path):
     assert evidence["source"]["files"]["causes.csv"]["rows"] == 5
     assert evidence["ledger_held"] is True
     assert evidence["ledger"]["every_exact_column_back"] is True
-    assert evidence["cell_status_comparison"]["different_status"] == 4
+    assert evidence["cell_status_comparison"]["different_status"] == 6
     assert evidence["answers_identical"] and evidence["models_identical"]
     assert evidence["store_identical"] and evidence["differences_only_in_columns_not_held"]
     assert evidence["runs_identical"] is False
@@ -1270,7 +1272,10 @@ def test_evidence_script_writes_counts_and_hashes_only(tmp_path):
     assert evidence["registry"]["models_with_another_id"] == 1
     assert evidence["registry"]["model_fields_worded_differently"]["maintainer"] == 2
     assert evidence["table_counts"]["values"] == 27
-    assert evidence["cell_status"]["by_run"]["alpha-1.0-2026"] == {"resting_on_one_model": 8}
+    assert evidence["cell_status"]["by_run"]["alpha-1.0-2026"] == {
+        "contested": 2,
+        "resting_on_one_model": 6,
+    }
     assert evidence["lineage"]["table"] == "registry"
     assert evidence["lineage"]["same_partitions_in_both_model_modes"] is True
     text = out.read_text(encoding="ascii")

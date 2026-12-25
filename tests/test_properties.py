@@ -331,9 +331,8 @@ def names_as_erring(entry: LedgerEntry, cell: tuple, run_id: str) -> bool:
 
 def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
     """An agreement counts only when no chain of runs in the table links it to the subject. A
-    disagreement counts unless what the two runs depend on meets; no third run joins them. AI
-    answers only flag differences, and closed rulings take precedence over otherwise eligible
-    evidence.
+    disagreement counts unless one engine computed both answers. AI answers only flag
+    differences, and closed rulings take precedence over otherwise eligible evidence.
     """
     cell = tuple(cell)
     report = {"status": None, "subject": subject, **{name: () for name in RUN_LISTS}}
@@ -344,9 +343,8 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
         pool = [r.id for r in table.runs if answered(value_at(table, r.id, cell))]
     candidates = sorted(set(pool) - {subject})
     # What a run depends on: its own tokens and those of every run it derives from or borrows
-    # from, however far back. A lender's own loans may name other quantities than the cell's.
-    # Support counts them (`wide`), for they may lie behind the input it lent; a disagreement
-    # needs a link the table states for this quantity (`narrow`).
+    # from, however far back. A lender's own loans count whatever quantities they name, for
+    # they may lie behind the input it lent.
     case = cell[:3]
 
     def loans(run_id, scope):
@@ -359,27 +357,36 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
             and (scope is None or not loan.quantities or scope in loan.quantities)
         }
 
-    def depends_on(run_id, lender_scope):
+    def depends_on(run_id):
         reached = {(run_id, cell[3])}
         while True:
             more = {(table.run(r).derives_from, scope) for r, scope in reached}
-            more |= {(lender, lender_scope) for r, scope in reached for lender in loans(r, scope)}
+            more |= {(lender, None) for r, scope in reached for lender in loans(r, scope)}
             more = {step for step in more if step[0] is not None}
             if more <= reached:
                 return set().union(*(spec_tokens(table, r, case, scope) for r, scope in reached))
             reached |= more
 
     run_ids = [r.id for r in table.runs]
-    narrow = {r: depends_on(r, cell[3]) for r in run_ids}
-    wide = {r: depends_on(r, None) for r in run_ids}
-    local_links = {r for r in run_ids if narrow[r] & narrow[subject]}
-    chained = set(wide[subject])
+    dependencies = {r: depends_on(r) for r in run_ids}
+    chained = set(dependencies[subject])
     while True:
-        grown = chained.union(*(wide[r] for r in run_ids if wide[r] & chained))
+        grown = chained.union(*(t for t in dependencies.values() if t & chained))
         if grown == chained:
             break
         chained = grown
-    global_links = {r for r in run_ids if wide[r] & chained}
+
+    def computed_by(run_id):
+        run = table.run(run_id)
+        hosts = {link.engine for link in run.engines if link.role is EngineRole.host}
+        parents = set() if run.derives_from is None else computed_by(run.derives_from)
+        return {table.model(run.model).engine} | hosts | parents
+
+    def linked(run_id, may_support):
+        if may_support:
+            return bool(dependencies[run_id] & chained)
+        return bool(computed_by(run_id) & computed_by(subject))
+
     covering = [entry for entry in table.ledger if covers(entry, cell)]
     closed = [entry for entry in covering if entry.status is EntryStatus.closed]
 
@@ -396,7 +403,8 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
         is_ai = table.model(table.run(run_id).model).kind in AI_MODEL_KINDS
         if is_ai and not agrees:
             lists["flagged_by"].append(run_id)
-        if run_id in (global_links if agrees else local_links):
+        # An AI run never counts; the report still says whether it is linked to the subject.
+        if linked(run_id, may_support=agrees or is_ai):
             lists["same_lineage"].append(run_id)
         elif is_ai:
             continue
