@@ -328,18 +328,9 @@ def names_as_erring(entry: LedgerEntry, cell: tuple, run_id: str) -> bool:
 
 
 def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
-    """The cell report as the build spec states it (its cell status section, as the first fix
-    round changed it), written apart from crosscheck.status.
-
-    No answered subject: no status and every list empty. Otherwise the candidates are `pool`
-    (or, when None, the runs that answered in the cell), less the subject; lineage is the
-    naive partition of every run in the table under the cell's case and quantity.
-    Among answered candidates: an AI run that disagrees flags the cell; a run of the
-    subject's lineage counts for nothing; an AI run of another lineage counts for nothing
-    else; any other run is set aside when a closed entry names it as erring in the cell
-    (whether it agrees or not), and otherwise agrees or disagrees. `contested` when a closed
-    entry names the subject as erring in the cell or a run disagrees, else `reproduced` when
-    one agrees, else `resting_on_one_model`.
+    """Only independent agreements support the subject. A disagreement survives unless
+    connected through answers or their sources. AI answers only flag differences and
+    closed rulings take precedence over otherwise eligible evidence.
     """
     cell = tuple(cell)
     report = {"status": None, "subject": subject, **{name: () for name in RUN_LISTS}}
@@ -349,9 +340,29 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
     if pool is None:
         pool = [r.id for r in table.runs if answered(value_at(table, r.id, cell))]
     candidates = sorted(set(pool) - {subject})
-    every_run = [r.id for r in table.runs]
-    parts = naive_partition(table, every_run, case=cell[:3], quantity=cell[3])
-    own = next(part for part in parts if subject in part)
+    # A run is a source if its identity occurs in an answer's tokens, directly
+    # or through another source. Expand identities independently of shared engines.
+    tokens = {r.id: spec_tokens(table, r.id, cell[:3], cell[3]) for r in table.runs}
+    relevant = {r for r in tokens if answered(value_at(table, r, cell))}
+    while True:
+        used = set().union(*(tokens[r] for r in relevant))
+        more = {r for r in tokens if f"run:{r}" in used} - relevant
+        if not more:
+            break
+        relevant.update(more)
+
+    def connected(members):
+        seen = set(tokens[subject])
+        while True:
+            size = len(seen)
+            for r in members:
+                if seen.intersection(tokens[r]):
+                    seen.update(tokens[r])
+            if len(seen) == size:
+                return {r for r in members if tokens[r].intersection(seen)}
+
+    global_links = connected(tokens)
+    local_links = connected(relevant)
     covering = [entry for entry in table.ledger if covers(entry, cell)]
     closed = [entry for entry in covering if entry.status is EntryStatus.closed]
 
@@ -368,7 +379,7 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
         is_ai = table.model(table.run(run_id).model).kind in AI_MODEL_KINDS
         if is_ai and not agrees:
             lists["flagged_by"].append(run_id)
-        if run_id in own:
+        if run_id in (global_links if agrees else local_links):
             lists["same_lineage"].append(run_id)
         elif is_ai:
             continue
@@ -890,8 +901,7 @@ def test_no_record_holds_an_entry_closed_by_anyone_but_a_person(entry, by, kind)
 @given(table=STATUS_TABLES, data=st.data())
 def test_cell_status_follows_the_spec_for_every_cell_and_subject(table, data):
     """For every cell and subject run, `cell_status` returns None or one of the three
-    statuses, never puts an AI-model run or a run of the subject's lineage in `agreeing`,
-    `disagreeing` or `set_aside`, and gives exactly the report the spec states."""
+    statuses, never counts AI answers as evidence and matches the independent report."""
     assert {s.value for s in CellStatus} == {"reproduced", "contested", "resting_on_one_model"}
     cells = value_cells(table)
     assume(cells)
@@ -902,7 +912,7 @@ def test_cell_status_follows_the_spec_for_every_cell_and_subject(table, data):
         for run in table.runs:
             check_cell_status(table, run.id, cell, profile, pool)
     # The same table with a run that answers nothing but shares a token with each of two
-    # runs: it is no evidence, but it joins their lineages.
+    # runs: it can block support but cannot erase dissent.
     bridged = with_a_silent_bridge(data, table)
     for cell in cells:
         for run in table.runs:
@@ -949,7 +959,8 @@ def check_cell_status(table: Table, subject: str, cell, profile, pool) -> None:
         own = next(part for part in parts if subject in part)
         for run_id in counted:
             assert table.model(table.run(run_id).model).kind not in AI_MODEL_KINDS
-            assert run_id not in own
+            if run_id in report.agreeing:
+                assert run_id not in own
             assert run_id not in report.same_lineage
     assert report_fields(report) == spec_report(table, subject, cell, profile, pool)
 

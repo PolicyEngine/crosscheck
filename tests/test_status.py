@@ -602,3 +602,63 @@ def test_status_vocabulary_and_who_may_count(answers, profile, ruling):
     for name in ("agreeing", "disagreeing", "same_lineage", "flagged_by", "set_aside"):
         runs = getattr(report, name)
         assert list(runs) == sorted(runs)
+
+
+@pytest.mark.parametrize("link", ["gate", "tools", "files"])
+def test_another_case_set_cannot_hide_dissent(link):
+    runs = list(RUNS)
+    if link == "gate":
+        extra = Run(id="extra", model="ax", engines=(EngineLink(engine="eng-pe", role="gate"),))
+    elif link == "tools":
+        tools = tuple(EngineLink(engine=e, role="tool") for e in ("eng-ax", "eng-pe"))
+        extra = Run(id="extra", model="ait", engines=tools)
+    else:
+        runs = [dataclasses.replace(r, convention_files=(r.id + ".py",)) for r in runs]
+        extra = Run(id="extra", model="br", convention_files=("subj.py", "ax1.py"))
+    table = make({"ax1": 1200.0, "subj": 1000.0, "tx1": 1200.0}, runs=runs)
+    before = cell_status(table, "ax1", CELL, "exact")
+    assert before.status is CellStatus.contested
+    other = Case(case_set="elsewhere", case_id="c1", policy_world="w")
+    table = dataclasses.replace(
+        table,
+        runs=(*runs, extra),
+        cases=(*table.cases, other),
+        values=(*table.values, dataclasses.replace(value("extra", 1.0), case_set="elsewhere")),
+    ).check()
+    assert cell_status(table, "ax1", CELL, "exact") == before
+
+
+@pytest.mark.parametrize("scope", ["tax", "credit"])
+def test_scoped_loan_through_a_parent_and_a_silent_lender(scope):
+    runs = (
+        *RUNS,
+        Run(id="parent", model="br"),
+        Run(id="child", model="calc", derives_from="parent"),
+    )
+
+    def loan(borrower, lender, quantity):
+        return Binding(
+            case_set="cs",
+            case_id="c1",
+            policy_world="w",
+            run=borrower,
+            inputs_from_runs=(BorrowedInput(run=lender, what="AGI", quantities=(quantity,)),),
+        )
+
+    table = make(
+        {"child": 2.0, "tx1": 1.0},
+        runs=runs,
+        bindings=[loan("parent", "ax1", scope), loan("ax1", "tx1", "tax")],
+    )
+    report = cell_status(table, "child", CELL, "exact", runs=["tx1"])
+    assert report.status is (
+        CellStatus.resting_on_one_model if scope == "tax" else CellStatus.contested
+    )
+
+
+def test_filtering_out_an_answer_preserves_its_links_for_disagreement():
+    table = _bridged([value("bridge", 100.0)])
+    table = dataclasses.replace(
+        table, values=tuple(value("ax1", 1.0) if v.run == "ax1" else v for v in table.values)
+    ).check()
+    assert status(table, runs=["ax1"]).same_lineage == ("ax1",)
