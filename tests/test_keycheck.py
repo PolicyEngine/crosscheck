@@ -432,6 +432,10 @@ def test_runs_keep_their_cells_and_two_sources(table):
     ("text", "files"),
     [
         ("none", ()),
+        ("none (schema: docs/schema.json)", ()),
+        ("does not apply conv/a.py", ()),
+        ("./conv/a.py, conv/a.py, conv/./a.py", ("conv/a.py",)),
+        ("none (schema: docs/schema.json); use conv/b.py", ("conv/b.py",)),
         ("Model 6.9.0's current law; exact=True; state 0", ()),
         ("b/x.py, then a-1.yaml; b/x.py again (see c.json).", ("b/x.py", "a-1.yaml", "c.json")),
     ],
@@ -475,7 +479,15 @@ def _three_model_status(directory: Path, conventions: str):
 
 
 def test_conventions_prose_two_runs_share_hides_no_disagreement(tmp_path):
-    for i, text in enumerate(("", "none", "none: current law")):
+    for i, text in enumerate(
+        (
+            "",
+            "none",
+            "none: current law",
+            "none (schema: docs/schema.json)",
+            "does not apply conv/a.py",
+        )
+    ):
         report = _three_model_status(tmp_path / str(i), text)
         assert report.status is CellStatus.contested, text
         assert report.disagreeing == ("run-taxcalc",) and report.same_lineage == (), text
