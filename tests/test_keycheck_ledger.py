@@ -696,7 +696,7 @@ def test_compare_on_the_bindings_path_names_the_rule_behind_each_difference(tmp_
             reasons={"turns_on_unstated_fact": 1},
         ),
         # case_a credit and case_c income: beta disagrees and nothing sets it aside. The input
-        # it took from alpha in case_a can't explain why the two differ.
+        # it took from alpha in case_a doesn't by itself explain why the two differ.
         a_class(
             RESTING,
             CONTESTED,

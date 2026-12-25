@@ -491,7 +491,7 @@ def test_conventions_prose_two_runs_share_hides_no_disagreement(tmp_path):
         report = _three_model_status(tmp_path / str(i), text)
         assert report.status is CellStatus.contested, text
         assert report.disagreeing == ("run-taxcalc",) and report.same_lineage == (), text
-    # Nor does a file that both apply: it can't explain why two engines differ.
+    # Nor does a file that both apply: it doesn't by itself explain why two engines differ.
     shared_file = _three_model_status(tmp_path / "file", "the rules of conv/a.py")
     assert shared_file.status is CellStatus.contested
     assert shared_file.disagreeing == ("run-taxcalc",) and shared_file.same_lineage == ()

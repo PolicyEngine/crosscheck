@@ -700,7 +700,8 @@ THIRD_RUNS = {
 @pytest.mark.parametrize("name", THIRD_RUNS)
 def test_a_third_run_in_the_cell_hides_no_disagreement(name, answer):
     """Axiom 1200, PolicyEngine 1000, TAXSIM 1200, and one run more that is tied to the first
-    two: PolicyEngine still contests Axiom's answer, and Axiom PolicyEngine's."""
+    two: PolicyEngine still contests Axiom's answer, and Axiom PolicyEngine's. The run more may
+    contest either one itself."""
     third, bindings = THIRD_RUNS[name]
     answers = {"ax1": 1200.0, "subj": 1000.0, "tx1": 1200.0}
     before = make(answers)
@@ -709,7 +710,7 @@ def test_a_third_run_in_the_cell_hides_no_disagreement(name, answer):
         assert cell_status(before, subject, CELL, "exact").disagreeing == dissenters
         report = cell_status(after, subject, CELL, "exact")
         assert report.status is CellStatus.contested
-        assert report.disagreeing == dissenters
+        assert set(report.disagreeing) - {"third"} == set(dissenters)
         assert "third" not in report.agreeing
 
 
@@ -768,7 +769,8 @@ def with_changes(*changes):
 
 @pytest.mark.parametrize("name", SHARING)
 def test_what_two_engines_share_rules_out_support_and_hides_no_disagreement(name):
-    """What two runs share can explain why they agree. It can't explain why they differ."""
+    """What two runs share can explain why they agree. It doesn't by itself explain why
+    they differ."""
     changes, bindings = SHARING[name]
     runs = with_changes(*changes)
     for subject, other in (("subj", "ax1"), ("ax1", "subj")):

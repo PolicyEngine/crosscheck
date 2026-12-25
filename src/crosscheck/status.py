@@ -3,16 +3,21 @@
 A status is computed on read and never stored. It says only what other runs did, and what a
 person has ruled in the ledger:
 
-- `reproduced`: at least one run of another lineage (not an AI model) agrees, and none
-  disagrees, leaving out the runs a closed ledger entry sets aside;
-- `contested`: a run of another lineage (not an AI model) disagrees and no closed ledger
-  entry sets it aside, or a closed ledger entry names the subject run as erring in the cell;
-- `resting_on_one_model`: no run of another lineage (not an AI model) answered, leaving out
-  the runs a closed ledger entry sets aside.
+- `contested`: a run that may contest the subject disagrees, or a closed ledger entry names
+  the subject run as erring in the cell;
+- `reproduced`: a run that may support the subject agrees, and the cell is not contested;
+- `resting_on_one_model`: neither.
 
-Any link in the table can rule out support. Only links through runs that answered the
-cell and their sources can rule out dissent. AI answers only flag disagreements.
-Only a person can close a ledger entry. Open entries never change status.
+Lineage decides which runs may count, and it is stricter with support than with dissent:
+
+- A run may support the subject only when no chain of links joins the two. A chain may pass
+  through any run of the table.
+- A run may contest the subject unless one engine computed both answers. Nothing else that
+  two runs share, and no third run that is tied to both, hides a disagreement: a shared file,
+  map, input or gate can explain why two engines agree, but not by itself why they differ.
+
+AI answers only flag disagreements. Only a person can close a ledger entry. Open entries
+never change status.
 
 A closed entry names a run as erring in a cell when the run is in the entry's `who_errs` and
 one of the entry's cells has the cell's key and names that run, or names no run. A run named
@@ -26,10 +31,11 @@ import bisect
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from crosscheck.lineage import lineages
+from crosscheck.lineage import lineage_tokens
 from crosscheck.records import (
     AI_MODEL_KINDS,
     CellStatus,
+    EngineRole,
     EntryStatus,
     ToleranceProfile,
     Value,
@@ -49,17 +55,20 @@ class CellReport:
     - `status`: the cell's status, or None when the subject run has no answered value there
       (then every list is empty: there is no answer to agree or disagree with);
     - `subject`: the subject run;
-    - `agreeing`: runs of another lineage, not AI models, that agree with the subject,
-      apart from those in `set_aside`;
-    - `disagreeing`: runs of another lineage, not AI models, that answered and disagree,
-      apart from those in `set_aside`;
-    - `same_lineage`: answers excluded by the lineage rule for agreement or disagreement;
+    - `agreeing`: runs that support the subject: they agree, lineage lets them count, and they
+      are not AI models or in `set_aside`;
+    - `disagreeing`: runs that contest the subject: they disagree, lineage lets them count,
+      and they are not AI models or in `set_aside`;
+    - `same_lineage`: runs that answered and that lineage keeps from counting, and AI-model
+      runs that are linked to the subject;
     - `flagged_by`: AI-model runs that answered and disagree (a flag for review, never
       support or contest);
-    - `set_aside`: runs of another lineage, not AI models, that answered and that a closed
-      ledger entry names as erring in the cell, whether they agree with the subject or not;
+    - `set_aside`: runs that lineage lets count, not AI models, that a closed ledger entry
+      names as erring in the cell, whether they agree with the subject or not;
     - `open_entries`: ids of the open ledger entries that cover the cell;
-    - `closed_entries`: ids of the closed ledger entries that cover the cell.
+    - `closed_entries`: ids of the closed ledger entries that cover the cell;
+    - `same_lineage_disagreeing`: the runs in `same_lineage`, not AI models, that disagree:
+      each is a disagreement that lineage left out of the status.
 
     Each list is sorted.
     """
@@ -73,6 +82,7 @@ class CellReport:
     set_aside: tuple[str, ...]
     open_entries: tuple[str, ...]
     closed_entries: tuple[str, ...]
+    same_lineage_disagreeing: tuple[str, ...] = ()
 
 
 def _value_at(table: Table, run_id: str, cell: tuple[str, str, str, str, str]) -> Value | None:
@@ -118,27 +128,65 @@ def _covering_entries(
     return tuple(opened), tuple(closed), frozenset(erring)
 
 
-def _with_sources(
-    table: Table, answers: set[str], case: tuple[str, str, str], quantity: str
-) -> set[str]:
-    """Follow dependencies upstream only, including silent lenders and parents."""
-    members = answers.copy()
-    pending = list(answers)
+def _computed_by(table: Table, run_id: str) -> frozenset[str]:
+    """Return the engines that computed a run's answers: its model's engine, the engines that
+    host it, and those of each run it derives from. A tool or a gate is not one of them."""
+    engines: set[str] = set()
+    current: str | None = run_id
+    while current is not None:
+        run = table.run(current)
+        engines.add(table.model(run.model).engine)
+        engines.update(link.engine for link in run.engines if link.role is EngineRole.host)
+        current = run.derives_from
+    return frozenset(engines)
+
+
+def _depends_on(
+    table: Table, run_id: str, case: tuple[str, str, str], quantity: str
+) -> frozenset[str]:
+    """Return the lineage tokens of a run and of every run it rests on, however far back.
+
+    A run rests on the run it derives from and on each run it borrowed an input from for
+    this case and quantity. A lender's own loans count whatever quantities they name: the
+    table does not say which of them lie behind the input it lent.
+    """
+    tokens: set[str] = set()
+    seen: set[tuple[str, str | None]] = set()
+    pending: list[tuple[str, str | None]] = [(run_id, quantity)]
     while pending:
-        current = pending.pop()
+        step = pending.pop()
+        if step in seen:
+            continue
+        seen.add(step)
+        current, scope = step
+        tokens |= lineage_tokens(table, current, case=case, quantity=scope)
         parent = table.run(current).derives_from
-        sources = {parent} if parent is not None else set()
+        if parent is not None:
+            pending.append((parent, scope))
         binding = table.binding(*case, current)
-        if binding is not None:
-            sources.update(
-                loan.run
-                for loan in binding.inputs_from_runs
-                if loan.bears_on_answer is not False
-                and (not loan.quantities or quantity in loan.quantities)
-            )
-        pending.extend(sources - members)
-        members.update(sources)
-    return members
+        for loan in () if binding is None else binding.inputs_from_runs:
+            if loan.bears_on_answer is False:
+                continue
+            if scope is None or not loan.quantities or scope in loan.quantities:
+                pending.append((loan.run, None))
+    return frozenset(tokens)
+
+
+def _linked_runs(
+    table: Table, subject_run: str, case: tuple[str, str, str], quantity: str
+) -> frozenset[str]:
+    """Return every run of the table that a chain of shared dependencies links to the subject.
+
+    The chain may pass through any run, whether it answered the cell or not.
+    """
+    waiting = {r.id: _depends_on(table, r.id, case, quantity) for r in table.runs}
+    reached = set(waiting[subject_run])
+    linked: set[str] = set()
+    while found := [r for r, tokens in waiting.items() if not reached.isdisjoint(tokens)]:
+        linked.update(found)
+        for run_id in found:
+            reached |= waiting.pop(run_id)
+    return frozenset(linked)
 
 
 def cell_status(
@@ -154,17 +202,22 @@ def cell_status(
     `cell` is (case set, case id, policy world, quantity, entity); only values in that
     policy world count. The candidate runs are `runs` when given; when `runs` is None they
     are the runs that hold an answered value in the cell. The subject is never its own
-    candidate. `runs` selects evidence without changing either lineage. For agreements
-    consider all runs. For disagreements consider all answers in this cell and follow
-    their derivations and relevant loans recursively. Both use this case and quantity.
+    candidate. `runs` selects evidence and changes no link.
+
+    An agreement counts only when no chain of links joins the two runs. Links are engines,
+    convention files, input maps, derivations and borrowed inputs, read for this case and
+    quantity. A disagreement counts unless one engine computed both answers, as the model's
+    own engine, as its host, or in a run that it derives from.
 
     Each candidate that answered lands in at most one of `agreeing`, `disagreeing`,
     `set_aside` and `same_lineage`, and an AI-model candidate that disagrees also lands in
     `flagged_by`:
 
-    - a run linked under the applicable rule goes to `same_lineage`, whatever its kind;
-    - an AI-model run of another lineage never lands in `agreeing`, `disagreeing` or
-      `set_aside`;
+    - an agreeing run that is linked to the subject goes to `same_lineage`, and so does a
+      disagreeing one computed by the subject's own engine, which `same_lineage_disagreeing`
+      names too;
+    - an AI-model run that is linked to the subject goes to `same_lineage`, whatever it
+      answered, and any other lands in none of the four;
     - any other run goes to `set_aside` when a closed ledger entry names it as erring in
       the cell, whether it agrees or not; otherwise to `agreeing` when it agrees and to
       `disagreeing` when it does not.
@@ -196,23 +249,21 @@ def cell_status(
     if not _answered(subject_value):
         return CellReport(None, subject_run, (), (), (), (), (), (), ())
 
-    answers = {r.id for r in table.runs if _answered(_value_at(table, r.id, cell))}
-    pool = answers if runs is None else set(runs)
+    if runs is None:
+        pool = {r.id for r in table.runs if _answered(_value_at(table, r.id, cell))}
+    else:
+        pool = set(runs)
     candidates = sorted(pool - {subject_run})
     for run_id in candidates:
         table.run(run_id)  # an unknown run raises KeyError
     case, quantity_id = cell[:3], cell[3]
     quantity = table.quantity(quantity_id)
 
-    def subject_group(members: Iterable[str]) -> frozenset[str]:
-        parts = lineages(table, members, case=case, quantity=quantity_id)
-        return next(part for part in parts if subject_run in part)
-
-    all_links = subject_group(r.id for r in table.runs)
-    answer_links = subject_group(_with_sources(table, answers, case, quantity_id))
+    linked = _linked_runs(table, subject_run, case, quantity_id)
+    subject_engines = _computed_by(table, subject_run)
     open_entries, closed_entries, erring = _covering_entries(table, cell)
 
-    agreeing, disagreeing, same, flagged, set_aside = [], [], [], [], []
+    agreeing, disagreeing, same, dropped, flagged, set_aside = [], [], [], [], [], []
     for run_id in candidates:
         value = _value_at(table, run_id, cell)
         if not _answered(value):
@@ -221,10 +272,14 @@ def cell_status(
         is_ai = table.model(table.run(run_id).model).kind in AI_MODEL_KINDS
         if is_ai and not agrees:
             flagged.append(run_id)
-        if run_id in (all_links if agrees else answer_links):
+        if is_ai:
+            if run_id in linked:
+                same.append(run_id)
+        elif agrees and run_id in linked:
             same.append(run_id)
-        elif is_ai:
-            continue
+        elif not agrees and not subject_engines.isdisjoint(_computed_by(table, run_id)):
+            same.append(run_id)
+            dropped.append(run_id)
         elif run_id in erring:
             set_aside.append(run_id)
         elif agrees:
@@ -248,4 +303,5 @@ def cell_status(
         set_aside=tuple(set_aside),
         open_entries=open_entries,
         closed_entries=closed_entries,
+        same_lineage_disagreeing=tuple(dropped),
     )

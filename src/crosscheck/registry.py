@@ -14,7 +14,7 @@ joins the releases each table lists.
 The registry states a maintainer only where one is grounded; elsewhere it writes
 `NOT_RECORDED`. The three PolicyEngine ids share the engine `policyengine` on purpose: a
 wrong split would let one PolicyEngine run count as another lineage. A wrong join can lose a
-reproduction or hide a disagreement.
+reproduction or hide a disagreement between the runs it joins.
 """
 
 from __future__ import annotations

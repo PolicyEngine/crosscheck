@@ -93,6 +93,7 @@ RUN_LISTS = (
     "set_aside",
     "open_entries",
     "closed_entries",
+    "same_lineage_disagreeing",
 )
 # Half the status tables give each run a lineage of its own, answer every cell with every run
 # (three times in four) and fill at least two cells, so a subject often meets runs that agree
@@ -406,6 +407,8 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
         # An AI run never counts; the report still says whether it is linked to the subject.
         if linked(run_id, may_support=agrees or is_ai):
             lists["same_lineage"].append(run_id)
+            if not agrees and not is_ai:
+                lists["same_lineage_disagreeing"].append(run_id)
         elif is_ai:
             continue
         elif ruled_wrong(run_id):
@@ -1035,6 +1038,8 @@ def test_a_run_no_other_run_rests_on_hides_no_disagreement(table, data):
             after = cell_status(more, run.id, cell, profile)
             assert set(after.disagreeing) - {"bystander"} == set(before.disagreeing)
             assert set(after.agreeing) - {"bystander"} <= set(before.agreeing)
+            dropped = set(after.same_lineage_disagreeing) - {"bystander"}
+            assert dropped == set(before.same_lineage_disagreeing)
             if before.status is CellStatus.contested:
                 assert after.status is CellStatus.contested
 
@@ -1132,6 +1137,7 @@ def test_closing_an_entry_moves_only_the_runs_it_names(table, data):
                 before = cell_status(table, run.id, cell, profile, runs=pool)
                 after = cell_status(after_table, run.id, cell, profile, runs=pool)
                 assert after.same_lineage == before.same_lineage
+                assert after.same_lineage_disagreeing == before.same_lineage_disagreeing
                 assert after.flagged_by == before.flagged_by
                 counted = set(before.agreeing) | set(before.disagreeing)
                 assert set(after.set_aside) == set(before.set_aside) | (counted & named)

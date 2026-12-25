@@ -205,15 +205,13 @@ class ToleranceMethod(str, Enum):
 class CellStatus(str, Enum):
     """The status of one run's answer in one cell, computed on read and never stored in a row.
 
-    - `reproduced`: a run of another lineage (not an AI model) agrees, and none disagrees
-      other than runs a closed ledger entry sets aside.
-    - `contested`: a run of another lineage (not an AI model) disagrees and no closed ledger
-      entry sets it aside, or a closed ledger entry on the cell names the subject run as
-      erring.
-    - `resting_on_one_model`: no run of another lineage (not an AI model) answered, other
-      than runs a closed ledger entry sets aside.
+    - `reproduced`: a run that may support the subject agrees, and the cell is not contested.
+    - `contested`: a run that may contest the subject disagrees, or a closed ledger entry on
+      the cell names the subject run as erring.
+    - `resting_on_one_model`: neither.
 
-    `crosscheck.status.cell_status` states the full rule.
+    An AI model's run never counts, nor does a run a closed ledger entry sets aside.
+    `crosscheck.status` states which other runs lineage lets count.
     """
 
     reproduced = "reproduced"
