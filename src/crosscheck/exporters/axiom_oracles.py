@@ -1475,14 +1475,16 @@ def _ledger(
         for column in (left, right):
             if runs[column].id not in group["runs"]:
                 group["runs"].append(runs[column].id)
-        cell = LedgerCell(
-            case_set=case_set,
-            case_id=case,
-            policy_world=held.world_of[left],
-            quantity=concept,
-            run=None,  # a disposition explains the difference between the leg's two runs
-        )
-        group["cells"][(case, held.world_of[left], concept)] = cell
+        # A disposition explains the difference between the leg's two runs, so it covers the
+        # cell of each: one cell, or one per law year when the leg compares two.
+        for world in (held.world_of[left], held.world_of[right]):
+            group["cells"][(case, world, concept)] = LedgerCell(
+                case_set=case_set,
+                case_id=case,
+                policy_world=world,
+                quantity=concept,
+                run=None,
+            )
     entries = []
     for entry_id, group in sorted(groups.items()):
         issue = group["issue"]
