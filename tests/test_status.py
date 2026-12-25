@@ -656,9 +656,139 @@ def test_scoped_loan_through_a_parent_and_a_silent_lender(scope):
     )
 
 
-def test_filtering_out_an_answer_preserves_its_links_for_disagreement():
+# A third run joins no two others
+
+
+def loans(borrower, *lenders):
+    """The borrower's binding in CELL's case, with one input from each lender."""
+    return Binding(
+        case_set="cs",
+        case_id="c1",
+        policy_world="w",
+        run=borrower,
+        inputs_from_runs=tuple(BorrowedInput(run=r, what="AGI") for r in lenders),
+    )
+
+
+def tools(*engines, role="tool"):
+    return tuple(EngineLink(engine=e, role=role) for e in engines)
+
+
+# One run more in the cell, tied to both "ax1" and "subj", with its bindings. Neither of the
+# two rests on it.
+THIRD_RUNS = {
+    "an AI run, both engines as tools": (
+        Run(id="third", model="ait", engines=tools("eng-ax", "eng-pe")),
+        (),
+    ),
+    "a host": (Run(id="third", model="br", engines=tools("eng-ax", "eng-pe", role="host")), ()),
+    "a gate": (Run(id="third", model="br", engines=tools("eng-ax", "eng-pe", role="gate")), ()),
+    "a tool": (Run(id="third", model="br", engines=tools("eng-ax", "eng-pe")), ()),
+    "a borrower from both": (Run(id="third", model="br"), (loans("third", "ax1", "subj"),)),
+    "a run of one that borrows from the other": (
+        Run(id="third", model="pe"),
+        (loans("third", "ax1"),),
+    ),
+    "a run derived from one that borrows from the other": (
+        Run(id="third", model="br", derives_from="ax1"),
+        (loans("third", "subj"),),
+    ),
+}
+
+
+@pytest.mark.parametrize("answer", [1200.0, 5.0])
+@pytest.mark.parametrize("name", THIRD_RUNS)
+def test_a_third_run_in_the_cell_hides_no_disagreement(name, answer):
+    """Axiom 1200, PolicyEngine 1000, TAXSIM 1200, and one run more that is tied to the first
+    two: PolicyEngine still contests Axiom's answer, and Axiom PolicyEngine's."""
+    third, bindings = THIRD_RUNS[name]
+    answers = {"ax1": 1200.0, "subj": 1000.0, "tx1": 1200.0}
+    before = make(answers)
+    after = make({**answers, "third": answer}, runs=(*RUNS, third), bindings=bindings)
+    for subject, dissenters in (("ax1", ("subj",)), ("subj", ("ax1", "tx1"))):
+        assert cell_status(before, subject, CELL, "exact").disagreeing == dissenters
+        report = cell_status(after, subject, CELL, "exact")
+        assert report.status is CellStatus.contested
+        assert report.disagreeing == dissenters
+        assert "third" not in report.agreeing
+
+
+def test_a_run_that_shares_a_map_with_one_and_a_file_with_the_other_hides_no_disagreement():
     table = _bridged([value("bridge", 100.0)])
     table = dataclasses.replace(
         table, values=tuple(value("ax1", 1.0) if v.run == "ax1" else v for v in table.values)
     ).check()
-    assert status(table, runs=["ax1"]).same_lineage == ("ax1",)
+    for pool in (None, ["ax1"]):
+        report = status(table, runs=pool)
+        assert report.status is CellStatus.contested
+        assert report.disagreeing == ("ax1",)
+
+
+# How the dissenter "ax1", the subject "subj" or both come to rest on one thing.
+DEPENDENT = {
+    "it borrows from the subject": ((), (loans("ax1", "subj"),)),
+    "the subject borrows from it": ((), (loans("subj", "ax1"),)),
+    "both borrow from one run": ((), (loans("ax1", "calc1"), loans("subj", "calc1"))),
+    "it borrows from a run of the subject's engine": ((), (loans("ax1", "same"),)),
+    "it borrows from an AI run that used the subject's engine": ((), (loans("ax1", "ait1"),)),
+    "it borrows through a second lender": ((), (loans("ax1", "book1"), loans("book1", "subj"))),
+    "it derives from the subject": (({"id": "ax1", "derives_from": "subj"},), ()),
+    "it derives from a borrower": (
+        ({"id": "ax1", "derives_from": "bridge"},),
+        (loans("bridge", "subj"),),
+    ),
+    "both apply one convention file": (
+        ({"id": "ax1", "convention_files": ("k",)}, {"id": "subj", "convention_files": ("k",)}),
+        (),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", DEPENDENT)
+def test_a_run_that_depends_on_what_the_subject_depends_on_counts_for_nothing(name):
+    changes, bindings = DEPENDENT[name]
+    changed = {c["id"]: c for c in changes}
+    runs = tuple(dataclasses.replace(r, **changed.get(r.id, {})) for r in RUNS)
+    for answer in (100.0, 90.0):
+        table = make({"subj": 100.0, "ax1": answer}, runs=runs, bindings=bindings)
+        for subject, other in (("subj", "ax1"), ("ax1", "subj")):
+            report = cell_status(table, subject, CELL, "exact")
+            assert report.status is CellStatus.resting_on_one_model
+            assert report.same_lineage == (other,)
+
+
+def test_support_that_rests_on_the_subject_through_a_lenders_own_loan_never_counts():
+    """ax1 borrows an input from calc1, and calc1 took an input from the subject. calc1's loan
+    names another quantity, but it may lie behind what calc1 lent, so ax1 is no support. An
+    ax1 that disagrees still contests: the loan does not show that it rests on the subject."""
+
+    def loan(borrower, lender, quantity):
+        return Binding(
+            case_set="cs",
+            case_id="c1",
+            policy_world="w",
+            run=borrower,
+            inputs_from_runs=(BorrowedInput(run=lender, what="AGI", quantities=(quantity,)),),
+        )
+
+    bindings = (loan("ax1", "calc1", "tax"), loan("calc1", "subj", "credit"))
+    agreeing = status(make({"subj": 100.0, "ax1": 100.0}, bindings=bindings))
+    assert agreeing.status is CellStatus.resting_on_one_model
+    assert agreeing.same_lineage == ("ax1",)
+    differing = status(make({"subj": 100.0, "ax1": 90.0}, bindings=bindings))
+    assert differing.status is CellStatus.contested
+    # The borrower's own loan names the quantities it bears on: one for "credit" is no link here.
+    own = status(make({"subj": 100.0, "ax1": 100.0}, bindings=(loan("ax1", "subj", "credit"),)))
+    assert own.status is CellStatus.reproduced
+
+
+def test_the_report_names_each_disagreement_that_lineage_left_out():
+    """"same" runs the subject's engine and disagrees; "ait1" is an AI run and only flags."""
+    answers = {"subj": 100.0, "same": 50.0, "tx1": 100.0, "ait1": 50.0}
+    report = status(make(answers))
+    assert report.status is CellStatus.reproduced
+    assert report.same_lineage == ("ait1", "same")
+    assert report.same_lineage_disagreeing == ("same",)
+    agreeing = status(make({**answers, "same": 100.0}))
+    assert agreeing.same_lineage == ("ait1", "same")
+    assert agreeing.same_lineage_disagreeing == ()

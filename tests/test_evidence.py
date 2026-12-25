@@ -52,3 +52,8 @@ def test_generated_reports_are_untracked():
         text=True,
     )
     assert not tracked
+
+
+def test_git_ignores_the_evidence_folder():
+    ignored = subprocess.run(["git", "check-ignore", "-q", "evidence/any.json"], cwd=ROOT)
+    assert ignored.returncode == 0

@@ -849,16 +849,16 @@ def test_a_run_that_stands_apart_contests_what_the_key_check_reproduces(tmp_path
     assert report["agreeing_runs_match_without_borrowed_links"] == 8
 
 
-def test_on_the_runs_path_the_apart_run_and_the_lineage_rule_act_together(tmp_path):
+def test_on_the_runs_path_a_run_tied_to_both_hides_no_disagreement(tmp_path):
     results = copy_results(tmp_path)
     add_gamma(results, with_bindings=False)
     report = compare_cell_status(results)
     rules = {
         (c["hand_built"], c["computed"], tuple(c["rules"])): c["cells"] for c in report["classes"]
     }
-    # case_b income: beta joins alpha through the shared input and gamma joins beta through
-    # the unit layer, so crosscheck rests the cell on one model.
-    assert rules[(REPRODUCED, RESTING, ("borrowed_input_lineage", "apart_run_counts"))] == 1
+    # case_b income: beta takes an input from alpha and shares the unit layer with gamma.
+    # Alpha and gamma share nothing, so gamma still contests alpha's answer.
+    assert rules[(REPRODUCED, CONTESTED, ("apart_run_counts",))] == 1
 
 
 def test_a_closed_entry_that_names_the_apart_run_sets_it_aside(tmp_path):

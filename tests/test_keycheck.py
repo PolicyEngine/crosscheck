@@ -846,6 +846,53 @@ def test_bindings_csv_lender_must_match_the_runs_csv_lender(tmp_path):
         export_keycheck(results)
 
 
+def drop_beta_binding(results: Path, case_id: str) -> None:
+    def change(rows):
+        rows[:] = [r for r in rows if (r["case_id"], r["run"]) != (case_id, "beta-2.0-2026")]
+
+    edit(results, "bindings.csv", BINDINGS_COLUMNS, change)
+
+
+def test_bindings_csv_must_hold_a_row_for_each_case_and_run_of_answers_csv(tmp_path):
+    """Without its case_a row, beta's input from alpha would vanish and beta would reproduce
+    alpha's answer."""
+    results = copy_results(tmp_path, with_bindings=True)
+    cell = (CASE_SET, "case_a", WORLD_2026, "income_tax_line", "")
+    whole = cell_status(export_keycheck(results), "alpha-1.0-2026", cell, WITHIN_ONE_DOLLAR)
+    assert whole.status is CellStatus.resting_on_one_model
+    drop_beta_binding(results, "case_a")
+    with pytest.raises(KeycheckError, match="bindings.csv holds no row for case 'case_a'"):
+        export_keycheck(results)
+
+
+def test_bindings_csv_must_hold_a_row_for_a_run_that_did_not_answer_too(tmp_path):
+    """A run with no answer can still lend an input, so its own links count."""
+    results = copy_results(tmp_path, with_bindings=True)
+    match = {"case_id": "case_c", "run": "beta-2.0-2026"}
+    set_cell(results, "answers.csv", ANSWERS_COLUMNS, match, "value", "")
+    set_cell(results, "answers.csv", ANSWERS_COLUMNS, match, "status", "not_covered")
+    assert export_keycheck(results)
+    drop_beta_binding(results, "case_c")
+    with pytest.raises(KeycheckError, match="bindings.csv holds no row for case 'case_c'"):
+        export_keycheck(results)
+
+
+def test_a_lender_that_runs_csv_names_must_be_in_a_binding_of_the_run(tmp_path):
+    results = copy_results(tmp_path, with_bindings=True)
+    match = {"run": "beta-2.0-2026"}
+    set_cell(results, "bindings.csv", BINDINGS_COLUMNS, match, "inputs_from_other_runs", "")
+    set_cell(
+        results,
+        "bindings.csv",
+        BINDINGS_COLUMNS,
+        match,
+        "input_from_other_run_bears_on_answer",
+        "",
+    )
+    with pytest.raises(KeycheckError, match="no row of bindings.csv takes one"):
+        export_keycheck(results)
+
+
 # Refusals: the exporter never guesses
 
 
@@ -1132,6 +1179,16 @@ def test_cli_export_writes_a_store(tmp_path, capsys):
     printed = capsys.readouterr().out
     assert "Wrote 27 values, 9 bindings, 6 cases, 3 runs and 2 models" in printed
     assert BINDINGS_FROM_RUNS_CSV in printed and "models registry" in printed
+
+
+def test_cli_export_says_that_it_drops_what_runs_say_they_share(tmp_path, capsys):
+    results = copy_results(tmp_path)
+    note = "Not exported: runs.csv shares_with_other_runs, which 2 run(s) fill in."
+    assert main(["export", "keycheck", str(results), "--out", str(tmp_path / "a")]) == 0
+    assert note in capsys.readouterr().out
+    blank(results, "runs.csv", RUNS_COLUMNS, ("shares_with_other_runs",))
+    assert main(["export", "keycheck", str(results), "--out", str(tmp_path / "b")]) == 0
+    assert "shares_with_other_runs" not in capsys.readouterr().out
 
 
 def test_cli_export_keeps_models_csv_words_on_request(tmp_path, capsys):

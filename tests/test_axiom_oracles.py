@@ -33,6 +33,7 @@ from crosscheck.lineage import lineages, share_directly
 from crosscheck.records import (
     AuthorKind,
     CauseKind,
+    CellStatus,
     EngineLink,
     EngineRole,
     EntryStatus,
@@ -40,8 +41,10 @@ from crosscheck.records import (
     Value,
     ValueStatus,
     ValueType,
+    close_entry,
 )
 from crosscheck.registry import NOT_RECORDED, TOOL_NAMES, known_model, registry_id
+from crosscheck.status import cell_status
 from crosscheck.store import read_store, write_store
 from crosscheck.table import Table
 from crosscheck.tolerance import compare_runs
@@ -356,6 +359,26 @@ def test_three_engine_grid_puts_the_older_law_year_in_its_own_world() -> None:
     taxsim_entry = ledger["ao.invented-state-tax.invented-taxsim-st-single-50000"]
     assert taxsim_entry.runs == (result.engine_runs["axiom"], taxsim.id)
     assert taxsim_entry.kind is CauseKind.explained_other
+
+
+def test_a_ledger_entry_covers_the_cell_of_each_run_of_a_leg_across_two_law_years() -> None:
+    """TAXSIM answers under another law year than Axiom. The entry on their difference covers
+    TAXSIM's own cell, so a person who rules that TAXSIM errs contests TAXSIM's answer."""
+    result = export_report(FIXTURES / "grid_three_engine.json")
+    table = result.table
+    suite, taxsim = "ao.invented-state-tax", result.engine_runs["taxsim_2024"]
+    entry = table.ledger_entry(f"{suite}.invented-taxsim-st-single-50000")
+    assert {c.policy_world for c in entry.cells} == {f"{suite}.2024", f"{suite}.2031"}
+    same_year = table.ledger_entry(f"{suite}.invented-policyengine-st-joint-90000")
+    assert {c.policy_world for c in same_year.cells} == {f"{suite}.2031"}
+    cell = (suite, "st-single-50000", f"{suite}.2024", entry.cells[0].quantity, "")
+    before = cell_status(table, taxsim, cell, result.profile_id)
+    assert before.open_entries == (entry.id,)
+    ruled = replace(entry, who_errs=(taxsim,), law=("Invented Act s. 1",))
+    ruled = close_entry(ruled, by="an invented person", by_kind="person")
+    ledger = tuple(ruled if e.id == entry.id else e for e in table.ledger)
+    after = cell_status(replace(table, ledger=ledger), taxsim, cell, result.profile_id)
+    assert after.status is CellStatus.contested and after.closed_entries == (entry.id,)
 
 
 def test_two_engine_grid_without_generated_at_uses_the_report_hash() -> None:

@@ -35,6 +35,7 @@ from crosscheck.records import (
     AI_MODEL_KINDS,
     AuthorKind,
     Binding,
+    BorrowedInput,
     Case,
     CellStatus,
     EngineLink,
@@ -43,6 +44,7 @@ from crosscheck.records import (
     LedgerEntry,
     LedgerRuleError,
     Model,
+    ModelKind,
     PolicyWorld,
     Quantity,
     Run,
@@ -328,9 +330,10 @@ def names_as_erring(entry: LedgerEntry, cell: tuple, run_id: str) -> bool:
 
 
 def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
-    """Only independent agreements support the subject. A disagreement survives unless
-    connected through answers or their sources. AI answers only flag differences and
-    closed rulings take precedence over otherwise eligible evidence.
+    """An agreement counts only when no chain of runs in the table links it to the subject. A
+    disagreement counts unless what the two runs depend on meets; no third run joins them. AI
+    answers only flag differences, and closed rulings take precedence over otherwise eligible
+    evidence.
     """
     cell = tuple(cell)
     report = {"status": None, "subject": subject, **{name: () for name in RUN_LISTS}}
@@ -340,29 +343,43 @@ def spec_report(table: Table, subject: str, cell: tuple, profile, pool) -> dict:
     if pool is None:
         pool = [r.id for r in table.runs if answered(value_at(table, r.id, cell))]
     candidates = sorted(set(pool) - {subject})
-    # A run is a source if its identity occurs in an answer's tokens, directly
-    # or through another source. Expand identities independently of shared engines.
-    tokens = {r.id: spec_tokens(table, r.id, cell[:3], cell[3]) for r in table.runs}
-    relevant = {r for r in tokens if answered(value_at(table, r, cell))}
-    while True:
-        used = set().union(*(tokens[r] for r in relevant))
-        more = {r for r in tokens if f"run:{r}" in used} - relevant
-        if not more:
-            break
-        relevant.update(more)
+    # What a run depends on: its own tokens and those of every run it derives from or borrows
+    # from, however far back. A lender's own loans may name other quantities than the cell's.
+    # Support counts them (`wide`), for they may lie behind the input it lent; a disagreement
+    # needs a link the table states for this quantity (`narrow`).
+    case = cell[:3]
 
-    def connected(members):
-        seen = set(tokens[subject])
+    def loans(run_id, scope):
+        return {
+            loan.run
+            for b in table.bindings
+            if b.run == run_id and (b.case_set, b.case_id, b.policy_world) == case
+            for loan in b.inputs_from_runs
+            if loan.bears_on_answer is not False
+            and (scope is None or not loan.quantities or scope in loan.quantities)
+        }
+
+    def depends_on(run_id, lender_scope):
+        reached = {(run_id, cell[3])}
         while True:
-            size = len(seen)
-            for r in members:
-                if seen.intersection(tokens[r]):
-                    seen.update(tokens[r])
-            if len(seen) == size:
-                return {r for r in members if tokens[r].intersection(seen)}
+            more = {(table.run(r).derives_from, scope) for r, scope in reached}
+            more |= {(lender, lender_scope) for r, scope in reached for lender in loans(r, scope)}
+            more = {step for step in more if step[0] is not None}
+            if more <= reached:
+                return set().union(*(spec_tokens(table, r, case, scope) for r, scope in reached))
+            reached |= more
 
-    global_links = connected(tokens)
-    local_links = connected(relevant)
+    run_ids = [r.id for r in table.runs]
+    narrow = {r: depends_on(r, cell[3]) for r in run_ids}
+    wide = {r: depends_on(r, None) for r in run_ids}
+    local_links = {r for r in run_ids if narrow[r] & narrow[subject]}
+    chained = set(wide[subject])
+    while True:
+        grown = chained.union(*(wide[r] for r in run_ids if wide[r] & chained))
+        if grown == chained:
+            break
+        chained = grown
+    global_links = {r for r in run_ids if wide[r] & chained}
     covering = [entry for entry in table.ledger if covers(entry, cell)]
     closed = [entry for entry in covering if entry.status is EntryStatus.closed]
 
@@ -943,6 +960,75 @@ def with_a_silent_bridge(data, table: Table) -> Table:
         for r in table.runs
     ]
     return dataclasses.replace(table, models=(*table.models, model), runs=(*runs, bridge)).check()
+
+
+def with_a_bystander(data, table: Table) -> Table:
+    """The table with one more run, of any kind, that is tied to two drawn runs and answers
+    every answered cell. No other run borrows or derives from it."""
+    run_ids = [run.id for run in table.runs]
+    tied = data.draw(
+        st.lists(st.sampled_from(run_ids), min_size=1, max_size=2, unique=True),
+        label="runs the bystander is tied to",
+    )
+    tie = data.draw(st.sampled_from(("engines", "loans", "child")), label="tie")
+    model = Model(
+        id="model-of-the-bystander",
+        name="Invented model",
+        kind=data.draw(st.sampled_from(tuple(ModelKind)), label="kind"),
+        maintainer="invented",
+        engine="engine-of-the-bystander",
+    )
+    role = data.draw(st.sampled_from(tuple(EngineRole)), label="role")
+    engines = sorted({table.model(table.run(r).model).engine for r in tied})
+    bystander = Run(
+        id="bystander",
+        model=model.id,
+        engines=tuple(EngineLink(engine=e, role=role) for e in engines) if tie == "engines" else (),
+        derives_from=tied[0] if tie == "child" else None,
+    )
+    lenders = {"engines": (), "loans": tied, "child": tied[1:]}[tie]
+    bindings = [
+        Binding(
+            case_set=case.case_set,
+            case_id=case.case_id,
+            policy_world=case.policy_world,
+            run=bystander.id,
+            inputs_from_runs=tuple(BorrowedInput(run=r, what="invented") for r in lenders),
+        )
+        for case in table.cases
+    ]
+    values = []
+    for cell in value_cells(table):
+        held = [v for v in table.values if key_of(v)[:5] == cell and answered(v)]
+        if held:
+            copied = data.draw(st.sampled_from(held), label="answer the bystander repeats")
+            values.append(dataclasses.replace(copied, run=bystander.id))
+    return dataclasses.replace(
+        table,
+        models=(*table.models, model),
+        runs=(*table.runs, bystander),
+        bindings=(*table.bindings, *bindings),
+        values=(*table.values, *values),
+    ).check()
+
+
+@QUICK
+@given(table=STATUS_TABLES, data=st.data())
+def test_a_run_no_other_run_rests_on_hides_no_disagreement(table, data):
+    """For every cell and subject run, adding a run of any kind that no other run rests on
+    takes no run out of `disagreeing`, puts none of the others in, adds none of them to
+    `agreeing`, and leaves a contested cell contested."""
+    assume(value_cells(table))
+    profile = wildcard_profile(data, table)
+    more = with_a_bystander(data, table)
+    for cell in value_cells(table):
+        for run in table.runs:
+            before = cell_status(table, run.id, cell, profile)
+            after = cell_status(more, run.id, cell, profile)
+            assert set(after.disagreeing) - {"bystander"} == set(before.disagreeing)
+            assert set(after.agreeing) - {"bystander"} <= set(before.agreeing)
+            if before.status is CellStatus.contested:
+                assert after.status is CellStatus.contested
 
 
 def check_cell_status(table: Table, subject: str, cell, profile, pool) -> None:
