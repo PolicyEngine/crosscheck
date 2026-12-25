@@ -232,6 +232,7 @@ Tests that read the real sources skip unless `CROSSCHECK_AXIOM_ORACLES_DATA` (a 
 - No inference of who errs. The exporters read `who_errs` from no prose, so every exported ledger entry is open and names nobody; the ledger is a first cut.
 - No input map, policy world or period on a run. A run-level input map lives on the run's bindings, and a run with no rows loses its law year.
 - No field that says which quantities a borrowed input bears on unless the source states them; without that, the input joins lineages for every quantity of the case.
+- Key-check convention text is free-form. The exporter ignores clauses starting with `none` or `does not apply` up to a semicolon or newline. It recognizes simple paths ending in `.py`, `.yaml`, `.yml`, `.json`, `.toml` or `.csv` and folds `./` and repeated internal slashes. Other negations, references in prose, mixed clauses and paths with spaces can mislead it. It does not resolve `..`, symlinks, case or Windows paths.
 - No quantity registry across tools: each exporter names its own quantities, with each model's own names as aliases.
 - No comparison kinds beyond amounts and exact equality, no output within a concept, and no sub-row within a case; the exporter refuses reports that need them.
 - No tolerance relative to a case quantity (for example, a tolerance as a share of a case's income).

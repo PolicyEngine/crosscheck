@@ -40,9 +40,9 @@ Mapping
   (`ModelKind.rules_model`); any other word raises `KeycheckError`.
 - `runs.csv`: `Run(id=run, model=<the table's id for the model>, release,
   convention_files, switches, sources, note)`. `convention_files` holds each file the
-  `conventions` cell names (`CONVENTION_FILE`), once, in the cell's order; prose that names no
-  file ("none", "current law") gives none, so two runs never share a lineage because their
-  prose reads alike. The whole cell, when not empty, is the switch `CONVENTIONS_SWITCH`, which
+  `conventions` cell appears to apply, once in order. Ignore clauses starting with
+  "none" or "does not apply" and normalize dot components in paths.
+  The whole cell, when not empty, is the switch `CONVENTIONS_SWITCH`, which
   lineage does not read. `sources`
   holds up to two entries, both with tool `KEYCHECK_TOOL`: the `source` cell as written,
   with role `RUN_SOURCE_ROLE` and no sha256 (runs.csv states none), when the cell is not
@@ -141,7 +141,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
@@ -670,8 +670,14 @@ def author_kind(text: str) -> AuthorKind:
 
 
 def _convention_files(text: str) -> tuple[str, ...]:
-    """Return each file a runs.csv conventions cell names, once, in the cell's order."""
-    return tuple(dict.fromkeys(CONVENTION_FILE.findall(text)))
+    """Keep distinct applied paths in order, leaving the stored switch untouched."""
+    paths = (
+        str(PurePosixPath(name))
+        for clause in re.split(r"[;\n]", text)
+        if not re.match(r"\s*(?:none|does\s+not\s+apply)(?=$|[\s:(,])", clause, re.I)
+        for name in CONVENTION_FILE.findall(clause)
+    )
+    return tuple(dict.fromkeys(paths))
 
 
 def _build(where: str, cls: type, **fields: Any) -> Any:
