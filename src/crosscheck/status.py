@@ -14,8 +14,8 @@ Lineage decides which runs may count, and it is stricter with support than with 
   through any run of the table.
 - A run may contest the subject unless one engine computed both answers. Nothing else that
   two runs share hides a disagreement: a shared file, map, input or gate can explain why two
-  engines agree, but not by itself why they differ. A third run that is tied to both hides
-  one only when both derive their answers from it.
+  engines agree, but not by itself why they differ. An answer's engines are its model's, its
+  host's and those of the runs it derives from.
 
 AI answers only flag disagreements. Only a person can close a ledger entry. Open entries
 never change status.

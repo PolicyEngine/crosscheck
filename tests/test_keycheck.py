@@ -844,6 +844,11 @@ def test_bindings_csv_lender_must_match_the_runs_csv_lender(tmp_path):
         "inputs_from_other_runs",
         "an invented deduction paid, from alpha-1.1-2025",
     )
+    # The input map still names the lender of the bindings, so the other lender is missing.
+    with pytest.raises(KeycheckError, match="takes an input from 'alpha-1.1-2025', but no row"):
+        export_keycheck(results)
+    match = {"run": "beta-2.0-2026"}
+    set_cell(results, "runs.csv", RUNS_COLUMNS, match, "input_map", "maps/map_beta.py 2026-01-01.1")
     with pytest.raises(KeycheckError, match="takes inputs from 'alpha-1.1-2025'"):
         export_keycheck(results)
 
@@ -1004,21 +1009,63 @@ def test_a_binding_must_name_every_lender_of_the_run(tmp_path, stated):
 
 
 @pytest.mark.parametrize(
-    ("with_bindings", "stated", "cell", "input_map"),
+    "words",
     [
-        (True, "b gives y; x from a", "x computed by a; y computed by b", None),
-        (True, "x from a; y from b", "b gives y; x computed by a", None),
-        (False, "", "", "c; b gives y and x is shared from a"),
+        "x shared from a;y shared from b",
+        "[x shared from a] and y shared from b",
+        "x and y shared from a, and b",
+        "Shared from run a; y shared  from b",
+        "x shared from a & b; more x shared from b",
     ],
 )
-def test_a_cell_that_names_a_run_in_no_readable_loan_is_refused(
-    tmp_path, with_bindings, stated, cell, input_map
-):
-    two_loans(tmp_path, with_bindings=with_bindings, stated=stated, cell=cell)
-    if input_map is not None:
-        set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", input_map)
-    with pytest.raises(KeycheckError, match="names the run"):
+def test_every_lender_counts_however_the_cell_is_punctuated(tmp_path, words):
+    """The input map names A and B, so a binding that holds B alone loses a loan."""
+    named = keycheck._named_lenders(words, keycheck._SHARED_FROM_ANY, "c", ["a", "b"], "")
+    assert named == ("a", "b")
+    two_loans(tmp_path, with_bindings=True, stated="", cell="y computed by b")
+    set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", "c; " + words)
+    with pytest.raises(KeycheckError, match="'c' takes an input from 'a'"):
         export_keycheck(tmp_path)
+
+
+def test_the_two_columns_of_runs_csv_may_name_different_lenders(tmp_path):
+    """The input map names A and B, the other column B alone, and the binding holds both."""
+    cell = "x computed by a; y computed by b"
+    two_loans(tmp_path, with_bindings=True, stated="y from b", cell=cell)
+    assert export_keycheck(tmp_path)
+
+
+@pytest.mark.parametrize("with_bindings", [True, False])
+@pytest.mark.parametrize("column", ["input_map", "inputs_from_other_runs"])
+def test_an_unknown_lender_is_refused(tmp_path, with_bindings, column):
+    cell = "x computed by a; y computed by b"
+    two_loans(tmp_path, with_bindings=with_bindings, stated="", cell=cell)
+    if column == "input_map":
+        value = "c; x shared from ghost; x shared from a; y shared from b"
+        set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, column, value)
+    elif with_bindings:
+        value = "z computed by ghost; " + cell
+        set_cell(tmp_path, "bindings.csv", BINDINGS_COLUMNS, {"run": "c"}, column, value)
+    else:
+        set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, column, "z from ghost")
+    with pytest.raises(KeycheckError, match="ghost|naming a run in runs.csv"):
+        export_keycheck(tmp_path)
+
+
+def test_prose_that_mentions_a_run_states_no_loan(tmp_path):
+    cell = "a value compared with run a, y computed by b"
+    two_loans(tmp_path, with_bindings=True, stated="a sum from wages, y from b", cell=cell)
+    change = "c; a value shared from b"
+    set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", change)
+    lenders = export_keycheck(tmp_path).binding("s", "one", WORLD_2026, "c").inputs_from_runs
+    assert [item.run for item in lenders] == ["b"]
+
+
+@pytest.mark.parametrize("longer", ["a.", "a.1", "a-1", "a+1"])
+def test_a_run_id_inside_a_longer_one_is_not_a_lender(longer):
+    text = f"x computed by {longer}; y computed by b"
+    named = keycheck._named_lenders(text, keycheck._COMPUTED_BY_ANY, "c", ["a", "b", longer], "")
+    assert named == (longer, "b")
 
 
 # Refusals: the exporter never guesses

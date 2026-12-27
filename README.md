@@ -82,7 +82,7 @@ Only runs that answered this cell can count. `runs=` limits which of them do, an
 - A run may support the subject only when no chain of links (next section) joins the two. The chain may pass through any run of the table, even one with no answer.
 - A run may contest the subject unless one engine computed both answers: the model's own engine, an engine that hosts it, or an engine of a run it derives from.
 
-What two runs share can explain why they agree. It doesn't by itself explain why they differ. So a shared convention file, input map, borrowed input, tool or gate rules out support and leaves a disagreement standing. A third run never hides a disagreement between two others unless both derive their answers from it. An AI run that used both engines as tools, a run gated against both and a run that borrowed from both hide nothing.
+What two runs share can explain why they agree. It doesn't by itself explain why they differ. So a shared convention file, input map, borrowed input, tool or gate rules out support and leaves a disagreement standing. Only a computing engine behind both answers does that: a run's own, its host's or that of a run it derives from. So an AI run that used both engines as tools, a run gated against both and a run that borrowed from both hide nothing.
 
 The report lists the runs that count under `agreeing` and `disagreeing`, and those that lineage keeps from counting under `same_lineage`. `same_lineage_disagreeing` names the runs among them that disagree, AI runs aside, so a reader can see each disagreement that was left out. AI answers never support or contest a cell. AI disagreements appear in `flagged_by`. The report also lists runs `set_aside` by the ledger and the open and closed entries covering the cell.
 
@@ -178,7 +178,7 @@ crosscheck export keycheck RESULTS_DIR --out ROOT [--source-uri URI] [--models r
 
 `crosscheck.exporters.keycheck` reads the `answers.csv`, `runs.csv` and `models.csv` tables of PolicyEngine/policybench-key-check, with `bindings.csv`, `causes.csv` and `cause_cells.csv` when they exist. The key-check built those tables by hand before this schema existed, so they test the schema.
 
-Each case and run in `answers.csv` needs a binding. Each lender needs one in the same case and year, even if it has no answers. This applies all the way up the chain of loans. When `bindings.csv` exists, it must supply these rows and name each lender declared in `runs.csv`, in `inputs_from_other_runs` or `input_map`, at least once for that borrower. A cell may name several lenders. Otherwise the exporter builds the bindings from the input maps in `runs.csv`. A missing lender, a missing required row or a loan across years stops the export.
+Each case and run in `answers.csv` needs a binding. Each lender needs one in the same case and year, even if it has no answers. This applies all the way up the chain of loans. When `bindings.csv` exists, it must supply these rows and name each lender declared in `runs.csv`, in `inputs_from_other_runs` or `input_map`, at least once for that borrower. A cell may name several lenders, after "computed by", "shared from" or "from"; the exporter doesn't read a loan stated in other words. Otherwise the exporter builds the bindings from the input maps in `runs.csv`. A missing lender, a missing required row or a loan across years stops the export.
 
 `differential` exports the tables, writes and reads a store, projects the rows back to the tables' columns and compares them cell by cell. `SCHEMA_GAPS` names every place where the tables and the schema do not meet.
 
@@ -223,7 +223,7 @@ Tests that read the real sources skip unless `CROSSCHECK_AXIOM_ORACLES_DATA` (a 
 - No field that says which quantities a borrowed input bears on unless the source states them; without that, the input joins lineages for every quantity of the case.
 - No contest between two runs of one engine. When two releases of one model disagree, or a model and an emulator that runs on its engine, neither contests the other. The report names the disagreement under `same_lineage_disagreeing`.
 - No reading of `shares_with_other_runs` in a key-check `runs.csv`. The export command prints how many runs fill it in. A link that only this column states keeps no agreement from counting.
-- No check of the run-level `input_map` in `runs.csv` against `bindings.csv`. When both exist, the exporter reads the bindings.
+- No check of the map layers in the run-level `input_map` of `runs.csv` against `bindings.csv`. When both exist, the exporter reads the layers from the bindings. It does check the lenders that `input_map` names.
 - Key-check convention text is free-form. The exporter ignores clauses starting with `none` or `does not apply` up to a semicolon or newline. It recognizes simple paths ending in `.py`, `.yaml`, `.yml`, `.json`, `.toml` or `.csv` and folds `./` and repeated internal slashes. Other negations, references in prose, mixed clauses and paths with spaces can mislead it. It does not resolve `..`, symlinks, case or Windows paths.
 - No quantity registry across tools: each exporter names its own quantities, with each model's own names as aliases.
 - No comparison kinds beyond amounts and exact equality, no output within a concept, and no sub-row within a case; the exporter refuses reports that need them.
