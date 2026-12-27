@@ -381,6 +381,35 @@ def test_a_ledger_entry_covers_the_cell_of_each_run_of_a_leg_across_two_law_year
     assert after.status is CellStatus.contested and after.closed_entries == (entry.id,)
 
 
+def test_closing_a_shared_disposition_only_sets_aside_runs_it_covers_in_each_cell():
+    report = load("grid_three_engine.json")
+    taxsim, policyengine = report["mismatches"]
+    # A separate disposition explains PolicyEngine's dissent in the TAXSIM case.
+    case = report["cases"][1]
+    case.update(policyengine=2300.0, axiom_vs_policyengine=dict(match=False, difference=-300.0))
+    report["mismatches"].append(
+        dict(policyengine, case_id=case["case_id"], left=2000.0, right=2300.0, difference=-300.0)
+    )
+    policyengine["disposition"] = taxsim["disposition"]
+    report["summary"].update(match_count=3, mismatch_count=3, policyengine_matches=1)
+    result = export_report(report)
+    assert check_round_trip(report, result).ok
+    table = result.table
+    suite = "ao.invented-state-tax"
+    axiom, pe = result.engine_runs["axiom"], result.engine_runs["policyengine"]
+    entry = table.ledger_entry(f"{suite}.invented-taxsim-st-single-50000")
+    ruled = replace(entry, who_errs=(pe,), law=("Invented Act s. 1",))
+    ruled = close_entry(ruled, by="an invented person", by_kind="person")
+    ledger = tuple(ruled if e.id == entry.id else e for e in table.ledger)
+    closed = replace(table, ledger=ledger).check()
+    cell = (suite, case["case_id"], f"{suite}.2031", case["concept"], "")
+    assert cell_status(table, axiom, cell, result.profile_id).disagreeing == (pe,)
+    after = cell_status(closed, axiom, cell, result.profile_id)
+    assert after.disagreeing == (pe,) and after.status is CellStatus.contested
+    covered = (suite, policyengine["case_id"], f"{suite}.2031", case["concept"], "")
+    assert cell_status(closed, axiom, covered, result.profile_id).set_aside == (pe,)
+
+
 def test_two_engine_grid_without_generated_at_uses_the_report_hash() -> None:
     report = load("grid_two_engine.json")
     result = export_report(report)

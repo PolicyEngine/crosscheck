@@ -947,6 +947,25 @@ def test_cell_status_follows_the_spec_for_every_cell_and_subject(table, data):
             check_cell_status(bridged, run.id, cell, profile, None)
 
 
+@QUICK
+@given(table=STATUS_TABLES, data=st.data())
+def test_filtering_candidates_preserves_evidence_for_each_remaining_run(table, data):
+    """For every table, runs= restricts each evidence list and preserves ledger coverage."""
+    profile = wildcard_profile(data, table)
+    pool = data.draw(st.sets(st.sampled_from([run.id for run in table.runs])))
+    for value in table.values:
+        if not answered(value):
+            continue
+        cell = key_of(value)[:5]
+        full = cell_status(table, value.run, cell, profile)
+        filtered = cell_status(table, value.run, cell, profile, runs=pool)
+        for name in RUN_LISTS:
+            expected = getattr(full, name)
+            if name not in ("open_entries", "closed_entries"):
+                expected = tuple(run for run in expected if run in pool)
+            assert getattr(filtered, name) == expected
+
+
 def with_a_silent_bridge(data, table: Table) -> Table:
     """The table with one more run, of a model of its own, that holds no values and shares a
     new convention file with each of two drawn runs (or with one, when the table has one)."""

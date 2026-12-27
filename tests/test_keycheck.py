@@ -895,6 +895,80 @@ def test_a_lender_that_runs_csv_names_must_be_in_a_binding_of_the_run(tmp_path):
         export_keycheck(results)
 
 
+def loan_chain(directory, *, with_bindings=True, middle_year="2026"):
+    """A and C agree. C borrows from B, which borrows from A and has no answer rows."""
+    models, runs, answers, bindings = [], [], [], []
+    for run, model, lender in (
+        ("a", "policyengine-us", ""),
+        ("b", "taxcalc", "a"),
+        ("c", "taxsim", "b"),
+    ):
+        models.append(dict(model=model, kind="rules model", maintainer="x", lineage=run))
+        fields = dict(run=run, model=model, period=middle_year if run == "b" else "2026")
+        runs.append(
+            dict(
+                **fields,
+                input_map=run + (f"; x shared from {lender}" if lender else ""),
+                inputs_from_other_runs=f"x from {lender}" if lender else "",
+            )
+        )
+        fields.update(case_set="s", case_id="one")
+        if run != "b":
+            answers.append(dict(**fields, quantity="q", value="10", status="ok"))
+        bindings.append(
+            dict(
+                **fields,
+                input_map=run,
+                inputs_from_other_runs=f"x computed by {lender}" if lender else "",
+            )
+        )
+    write_rows(directory / "models.csv", MODELS_COLUMNS, models)
+    write_rows(directory / "runs.csv", RUNS_COLUMNS, runs)
+    write_rows(directory / "answers.csv", ANSWERS_COLUMNS, answers)
+    if with_bindings:
+        write_rows(directory / "bindings.csv", BINDINGS_COLUMNS, bindings)
+
+
+@pytest.mark.parametrize("with_bindings", [True, False])
+def test_loans_through_a_run_without_answers_block_support(tmp_path, with_bindings):
+    loan_chain(tmp_path, with_bindings=with_bindings)
+    table = export_keycheck(tmp_path)
+    cell = ("s", "one", WORLD_2026, "q", "")
+    report = cell_status(table, "a", cell, WITHIN_ONE_DOLLAR, runs=["c"])
+    assert report.status is CellStatus.resting_on_one_model
+    assert report.same_lineage == ("c",)
+    assert table.binding(*cell[:3], "b").inputs_from_runs[0].run == "a"
+    assert not table.values_for_run("b")
+
+
+@pytest.mark.parametrize("other_case", [False, True])
+def test_each_loan_needs_its_lenders_binding_in_the_same_case(tmp_path, other_case):
+    loan_chain(tmp_path)
+    a, b, c = read_rows(tmp_path / "bindings.csv")
+    rows = [a, c]
+    if other_case:
+        rows.extend([dict(a, case_id="two"), dict(b, case_id="two")])
+    write_rows(tmp_path / "bindings.csv", BINDINGS_COLUMNS, rows)
+    with pytest.raises(KeycheckError, match="bindings.csv.*'b'"):
+        export_keycheck(tmp_path)
+
+
+def test_a_run_without_answers_or_bindings_cannot_lose_a_declared_lender(tmp_path):
+    results = copy_results(tmp_path, with_bindings=True)
+    drop_run_rows(results, "beta-2.0-2026")
+    for case in ("case_a", "case_b", "case_c"):
+        drop_beta_binding(results, case)
+    with pytest.raises(KeycheckError, match="beta-2.0-2026.*alpha-1.0-2026.*bindings.csv"):
+        export_keycheck(results)
+
+
+@pytest.mark.parametrize("with_bindings", [True, False])
+def test_a_loan_cannot_use_a_binding_from_another_year(tmp_path, with_bindings):
+    loan_chain(tmp_path, with_bindings=with_bindings, middle_year="2025")
+    with pytest.raises(KeycheckError, match="2025.*2026|2026.*2025"):
+        export_keycheck(tmp_path)
+
+
 # Refusals: the exporter never guesses
 
 
