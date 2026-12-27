@@ -103,7 +103,9 @@ Mapping
   `inputs_from_other_runs` of `runs.csv`. It reads no loan from other words. So that none is
   lost, `KeycheckError` refuses a part that holds another run's id as a word of its own, or
   that says "computed by" (`bindings.csv`) or "shared from" (`input_map`) anywhere else. The
-  word "from" may stand in prose.
+  word "from" may stand in prose. The part of `input_map` before its first ";" states no
+  loan. Without `bindings.csv` a run with a loan needs a binding, so it must answer a case or
+  lend to a run that does.
 - Author kind (`author_kind`): `ai_model` when the author text names an AI model, else
   `unknown`. A text names an AI model when `AI_MODEL_NAME` finds in it "Claude", "GPT",
   "Gemini", "Llama" or "Grok" followed by a version number, with at most one capitalised
@@ -332,8 +334,8 @@ _STATUS_FOR = {
 }
 _BEARS_WORDS = {"true": True, "false": False, "": None}
 _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
-_SHARED_FROM = re.compile(r"shared from (\S+)\Z")
-_COMPUTED_BY = re.compile(r"computed by (?:run )?(\S+)\Z")
+_SHARED_FROM = re.compile(r"\bshared from (\S+)\Z")
+_COMPUTED_BY = re.compile(r"\bcomputed by (?:run )?(\S+)\Z")
 _FROM_RUN = re.compile(r"\bfrom (\S+)\Z")
 # The words that state a loan, however they are written.
 _COMPUTED_BY_WORDS = re.compile(r"\bcomputed\s+by\b", re.IGNORECASE)
@@ -782,24 +784,44 @@ def _notes(rows: Sequence[tuple[str, list[str]]], where: str) -> tuple[ScopedNot
     )
 
 
+def _map_loans(
+    text: str, run_id: str, run_ids: Iterable[str], where: str
+) -> tuple[str, list[tuple[str, str | None]]]:
+    """Split a runs.csv input_map cell into its map layers and its later parts with their loans."""
+    head, semicolon, later = text.partition(";")
+    if _SHARED_FROM_WORDS.search(head):
+        raise KeycheckError(
+            f"{where}: {head!r} shares an input in the place of the map layers. Write the layers "
+            "first, or nothing, then a ';' and one loan per part"
+        )
+    if not semicolon:
+        return head, []
+    return head, _loans(later, _SHARED_FROM, _SHARED_FROM_WORDS, run_id, run_ids, where)
+
+
 def _parse_input_map(
     text: str, run_id: str, run_ids: Iterable[str], where: str
 ) -> tuple[tuple[str, ...], tuple[BorrowedInput, ...]]:
     """Split a runs.csv input_map cell into map layers and borrowed inputs."""
-    head, semicolon, later = text.partition(";")
+    head, loans = _map_loans(text, run_id, run_ids, f"{where}: input_map")
     layers = tuple(head.split(LAYER_SEPARATOR)) if head != "" else ()
     borrowed = []
-    if semicolon:
-        for what, lender in _loans(
-            later, _SHARED_FROM, _SHARED_FROM_WORDS, run_id, run_ids, f"{where}: input_map"
-        ):
-            if lender is None:
-                raise KeycheckError(
-                    f"{where}: the input_map part {what!r} names neither map layers nor a run it "
-                    "shares an input from ('shared from <run id>'); crosscheck has no field for it"
-                )
-            borrowed.append(_build(where, BorrowedInput, run=lender, what=what))
+    for what, lender in loans:
+        if lender is None:
+            raise KeycheckError(
+                f"{where}: the input_map part {what!r} names neither map layers nor a run it "
+                "shares an input from ('shared from <run id>'); crosscheck has no field for it"
+            )
+        borrowed.append(_build(where, BorrowedInput, run=lender, what=what))
     return layers, tuple(borrowed)
+
+
+def _spellings(token: str) -> set[str]:
+    """The token, and what is left when punctuation goes from either end, step by step."""
+    marks = "._+@=-"
+    starts = range(len(token) - len(token.lstrip(marks)) + 1)
+    ends = range(len(token.rstrip(marks)), len(token) + 1)
+    return {token[start:end] for start in starts for end in ends if start < end}
 
 
 def _loans(
@@ -831,8 +853,7 @@ def _loans(
         if lender == run_id:
             raise KeycheckError(f"{where}: run {run_id!r} takes an input from itself")
         rest = part if match is None or lender is None else part[: match.start()]
-        tokens = _ID_LETTERS.findall(rest)
-        named = {name for token in tokens for name in (token, token.strip("._+@=-"))}
+        named = {name for token in _ID_LETTERS.findall(rest) for name in _spellings(token)}
         others = sorted(named & known - {run_id, lender})
         if others or (words is not None and words.search(rest)):
             found = f"names the run {others[0]!r}" if others else "says that a run lends an input"
@@ -1175,14 +1196,14 @@ def export_keycheck(
     Raises `KeycheckError` for anything the exporter cannot place without guessing: a header
     other than the expected one, an unknown kind or status word, a row whose model or period
     disagrees with `runs.csv`, a repeated key, a value that is not a decimal number, an
-    input map part it cannot read, a lending run that two columns name differently or that
-    bindings.csv leaves out, a loan across periods, a missing binding for a case and run
-    named by answers.csv or needed by another binding, in
-    registry mode a model the registry does not name, and in the cause tables an unknown
-    kind or entry status, a cell whose run, table, case or quantity the other tables do not
-    hold, an answerer paired with two runs in one table or with none in its law years, and
-    one cause table without the other. Raises `ValueError` for a `models` word other than
-    the two. The returned table passes `Table.check()`.
+    input map part it cannot read, a loan it cannot read, a lending run that bindings.csv
+    leaves out or, without that file, input_map, a loan across periods, a missing binding
+    for a case and run named by answers.csv or needed by another binding, in registry mode a
+    model the registry does not name, and in the cause tables an unknown kind or entry
+    status, a cell whose run, table, case or quantity the other tables do not hold, an
+    answerer paired with two runs in one table or with none in its law years, and one cause
+    table without the other. Raises `ValueError` for a `models` word other than the two. The
+    returned table passes `Table.check()`.
     """
     if models not in MODELS_MODES:
         raise ValueError(f"models must be one of {', '.join(MODELS_MODES)}; got {models!r}")
@@ -1369,14 +1390,9 @@ def export_keycheck(
         mapped_lenders = {
             run_id: tuple(
                 lender
-                for _, lender in _loans(
-                    row["input_map"].partition(";")[2],
-                    _SHARED_FROM,
-                    _SHARED_FROM_WORDS,
-                    run_id,
-                    runs_by_id,
-                    f"runs.csv run {run_id!r}: input_map",
-                )
+                for _, lender in _map_loans(
+                    row["input_map"], run_id, runs_by_id, f"runs.csv run {run_id!r}: input_map"
+                )[1]
                 if lender is not None
             )
             for run_id, row in runs_by_id.items()
@@ -1468,6 +1484,14 @@ def export_keycheck(
                 "inputs_from_runs": borrowed,
             }
             pending.extend((*binding_key[:3], item.run) for item in borrowed)
+        bound = {binding_key[3] for binding_key in base}
+        for run_id, (_, borrowed) in parsed.items():
+            if borrowed and run_id not in bound:
+                raise KeycheckError(
+                    f"runs.csv says run {run_id!r} takes an input from {borrowed[0].run!r}, but "
+                    "answers.csv names it in no case and no such run borrows from it, so no "
+                    "binding can hold the loan. Give it rows in answers.csv or use bindings.csv"
+                )
 
     bindings = []
     for binding_key in sorted(base):
@@ -1619,7 +1643,14 @@ def _run_period(table: Table, run_id: str) -> str:
 def _run_input_map(table: Table, run_id: str) -> str:
     """Rebuild a run's input_map text from its bindings, when they all agree; else ""."""
     shapes = {
-        (b.input_maps, tuple(i.what for i in b.inputs_from_runs))
+        (
+            b.input_maps,
+            # The words of a bindings.csv cell cover all its loans; runs.csv takes one per part.
+            tuple(
+                i.what if _SHARED_FROM.search(i.what) else f"input shared from {i.run}"
+                for i in b.inputs_from_runs
+            ),
+        )
         for b in table.bindings_for_run(run_id)
     }
     if len(shapes) != 1:

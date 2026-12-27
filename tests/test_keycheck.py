@@ -1045,6 +1045,7 @@ def test_each_part_of_a_cell_states_one_loan(tmp_path, column, words):
         "(a) lends x; y LEND b",
         "x LEND b and a. Then y LEND b",
         "x LEND a and b",
+        "x LEND +a.. Then y LEND b",
     ],
 )
 def test_a_part_that_names_another_run_is_refused(tmp_path, column, words):
@@ -1079,6 +1080,47 @@ def test_the_two_columns_of_runs_csv_may_name_different_lenders(tmp_path):
 def test_prose_beside_a_loan_is_allowed_when_it_names_no_run(tmp_path):
     words = "wages from the survey, kept whole; y from b"
     assert export_keycheck(with_words(tmp_path, "stated", words))
+
+
+@pytest.mark.parametrize("with_bindings", [True, False])
+def test_a_loan_in_the_place_of_the_map_layers_is_refused(tmp_path, with_bindings):
+    two_loans(tmp_path, with_bindings=with_bindings, stated="y from b", cell="y computed by b")
+    words = "x shared from a; y shared from b"
+    set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", words)
+    with pytest.raises(KeycheckError, match="place of the map layers"):
+        export_keycheck(tmp_path)
+
+
+@pytest.mark.parametrize("end", ["", ".", "..", "-"])
+def test_punctuation_hides_no_run(end):
+    with pytest.raises(KeycheckError, match="names the run 'a[+]'"):
+        text = f"x from a+{end} Then y from b"
+        keycheck._loans(text, keycheck._FROM_RUN, None, "c", ["a+", "b", "c"], "")
+
+
+def test_a_run_whose_loan_no_binding_can_hold_is_refused(tmp_path):
+    loan_chain(tmp_path, with_bindings=False)
+    rows = [row for row in read_rows(tmp_path / "answers.csv") if row["run"] == "a"]
+    write_rows(tmp_path / "answers.csv", ANSWERS_COLUMNS, rows)
+    with pytest.raises(KeycheckError, match="no binding can hold the loan"):
+        export_keycheck(tmp_path)
+
+
+@pytest.mark.parametrize("words", ["unshared from a", "uncomputed by a"])
+def test_a_longer_word_states_no_loan(words):
+    patterns = {"uns": (keycheck._SHARED_FROM, keycheck._SHARED_FROM_WORDS)}
+    computed = (keycheck._COMPUTED_BY, keycheck._COMPUTED_BY_WORDS)
+    ending, lending = patterns.get(words[:3], computed)
+    with pytest.raises(KeycheckError, match="outside its ending"):
+        keycheck._loans(words, ending, lending, "c", ["a", "c"], "")
+
+
+def test_two_loans_of_a_bindings_cell_project_to_one_part_each(tmp_path):
+    cell = "x computed by a; y computed by b"
+    two_loans(tmp_path, with_bindings=True, stated="x from a; y from b", cell=cell)
+    table = export_keycheck(tmp_path)
+    loans = keycheck._run_input_map(table, "c").split("; ")[1:]
+    assert loans == ["input shared from a", "input shared from b"]
 
 
 def test_the_input_map_comes_back_part_by_part(tmp_path):
