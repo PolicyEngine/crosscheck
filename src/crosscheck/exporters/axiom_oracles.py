@@ -1448,6 +1448,7 @@ def _legs(report: Mapping[str, Any], held: _Held, runs: Mapping[str, Run]) -> li
 def _ledger(
     report: Mapping[str, Any], held: _Held, case_set: str, runs: Mapping[str, Run]
 ) -> list[LedgerEntry]:
+    """Keep each disposition's id and the runs it covers in each case, world and concept."""
     dispositioned = _mapping(_mapping(report.get("summary")).get("dispositioned"))
     author = dispositioned.get("dispositions_file")
     if not isinstance(author, str) or not author.strip():
@@ -1473,21 +1474,28 @@ def _ledger(
         if group["issue"] is None:
             group["issue"] = issue
         for column in (left, right):
-            if runs[column].id not in group["runs"]:
-                group["runs"].append(runs[column].id)
-        # A disposition explains the difference between the leg's two runs, so it covers the
-        # cell of each: one cell, or one per law year when the leg compares two.
-        for world in (held.world_of[left], held.world_of[right]):
-            group["cells"][(case, world, concept)] = LedgerCell(
-                case_set=case_set,
-                case_id=case,
-                policy_world=world,
-                quantity=concept,
-                run=None,
-            )
+            run_id = runs[column].id
+            if run_id not in group["runs"]:
+                group["runs"].append(run_id)
+            key = (case, held.world_of[column], concept)
+            group["cells"].setdefault(key, set()).add(run_id)
     entries = []
     for entry_id, group in sorted(groups.items()):
         issue = group["issue"]
+        cells = []
+        for (case, world, concept), members in group["cells"].items():
+            # A single pair's disposition covers the difference between those runs in
+            # both law years. For different pairs a runless cell would cover every pair.
+            for run_id in (None,) if len(group["runs"]) == 2 else sorted(members):
+                cells.append(
+                    LedgerCell(
+                        case_set=case_set,
+                        case_id=case,
+                        policy_world=world,
+                        quantity=concept,
+                        run=run_id,
+                    )
+                )
         entries.append(
             LedgerEntry(
                 id=f"ao.{held.suite}.{entry_id}",
@@ -1496,7 +1504,7 @@ def _ledger(
                 runs=tuple(group["runs"]),
                 author=author,
                 author_kind=AuthorKind.unknown,
-                cells=tuple(group["cells"].values()),
+                cells=tuple(cells),
                 issue=issue if isinstance(issue, str) and issue.strip() else None,
                 who_errs=(),
                 status=EntryStatus.open,

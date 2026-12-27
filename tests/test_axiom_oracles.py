@@ -398,6 +398,12 @@ def test_closing_a_shared_disposition_only_sets_aside_runs_it_covers_in_each_cel
     suite = "ao.invented-state-tax"
     axiom, pe = result.engine_runs["axiom"], result.engine_runs["policyengine"]
     entry = table.ledger_entry(f"{suite}.invented-taxsim-st-single-50000")
+    assert {(c.case_id, c.policy_world, c.run) for c in entry.cells} == {
+        (case["case_id"], f"{suite}.2031", axiom),
+        (case["case_id"], f"{suite}.2024", result.engine_runs["taxsim_2024"]),
+        (policyengine["case_id"], f"{suite}.2031", axiom),
+        (policyengine["case_id"], f"{suite}.2031", pe),
+    }
     ruled = replace(entry, who_errs=(pe,), law=("Invented Act s. 1",))
     ruled = close_entry(ruled, by="an invented person", by_kind="person")
     ledger = tuple(ruled if e.id == entry.id else e for e in table.ledger)

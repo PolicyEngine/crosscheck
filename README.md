@@ -159,6 +159,8 @@ crosscheck export axiom-oracles REPORT.json --out ROOT [--source-uri URI]
 
 `crosscheck.exporters.axiom_oracles` reads a comparison report from TheAxiomFoundation/axiom-oracles in one of three shapes: `pairwise` (a left and a right engine, with each case's matches and mismatches), `pairwise_rows` (one number per engine per row, with a row-level match) and `grid` (one number per engine per row, with one object per leg). It writes a run per engine side, a value per case, concept and side, a tolerance profile from the report's own numbers, a binding where the report keeps a model's inputs, and a ledger entry per disposition id. Any other shape raises `UnsupportedReport`, whose `reason` names why.
 
+A disposition covers both sides of a comparison, each in its own law year. When one id covers different pairs, each ledger cell names the participating runs for that case, year and concept. Closing the entry can then set a run aside only where the disposition covers it.
+
 The command runs `check_round_trip` before writing the store and again after reading it back.
 It checks compared values at their original row keys, checks that the exported tolerance
 profile survived, and recomputes the recorded verdicts. It recomputes the stated counts
