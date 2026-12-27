@@ -1063,10 +1063,10 @@ def test_a_loan_from_an_unknown_run_is_refused(tmp_path, column, words):
         export_keycheck(with_words(tmp_path, column, words))
 
 
-@pytest.mark.parametrize("lender", ["run", "a.", "a.-v", "a+1", "a@b", "a=1"])
+@pytest.mark.parametrize("lender", ["running", "a.", "a.-v", "a+1", "a@b", "a=1"])
 def test_a_lender_is_read_by_its_whole_id(lender):
     text = f"x computed by run {lender}; y computed by b"
-    runs = ["a", "b", "run", lender]
+    runs = ["a", "b", lender]
     ending, words = keycheck._COMPUTED_BY, keycheck._COMPUTED_BY_WORDS
     parts = keycheck._loans(text, ending, words, "c", runs, "")
     assert [found for _, found in parts] == [lender, "b"]
@@ -1117,6 +1117,16 @@ def test_the_words_of_a_loan_inside_a_run_id_start_no_loan(word, mark):
         keycheck._loans(text, ending, words, "c", [lender, "b", "c"], "")
 
 
+@pytest.mark.parametrize("name", ["computed", "by", "run", "shared", "from", "Shared", "RUN"])
+def test_no_run_may_be_called_a_word_of_the_format(tmp_path, name):
+    """In "x computed by run shared from b" nobody can tell a run "shared" from the words."""
+    loan_chain(tmp_path)
+    for table, columns in (("runs.csv", RUNS_COLUMNS), ("answers.csv", ANSWERS_COLUMNS)):
+        set_cell(tmp_path, table, columns, {"run": "a"}, "run", name)
+    with pytest.raises(KeycheckError, match="no run may be called"):
+        export_keycheck(tmp_path)
+
+
 def test_a_run_whose_loan_no_binding_can_hold_is_refused(tmp_path):
     loan_chain(tmp_path, with_bindings=False)
     rows = [row for row in read_rows(tmp_path / "answers.csv") if row["run"] == "a"]
@@ -1157,7 +1167,7 @@ def test_a_loan_among_the_layers_of_a_binding_is_refused(tmp_path, layers, versi
         export_keycheck(tmp_path)
 
 
-ODD_IDS = ("a", "b", "a.", "a+", "a.-v", "m@1", "m", "on", "run", "input", "from", "by", "x=1")
+ODD_IDS = ("a", "b", "a.", "a+", "a.-v", "m@1", "m", "on", "runs", "input", "a.from", "bye", "x=1")
 
 
 def odd_tables(directory, seed):
@@ -1278,7 +1288,7 @@ def test_two_loans_of_a_bindings_cell_project_to_one_part_each(tmp_path):
     loans = keycheck._run_input_map(table, "c").split("; ")[1:]
     assert loans == ["shared from a", "shared from b"]
     # The text the exporter writes is text it reads, whatever the runs are called.
-    runs = ["a", "b", "c", "input", "run"]
+    runs = ["a", "b", "c", "input"]
     _, again = keycheck._map_loans("; " + "; ".join(loans), "c", runs, "")
     assert [lender for _, lender in again] == ["a", "b"]
 

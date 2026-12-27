@@ -103,10 +103,11 @@ Mapping
   `inputs_from_other_runs` of `runs.csv`. It reads no loan from other words. So that none is
   lost, `KeycheckError` refuses a part that holds another run's id as a word of its own, or
   that says "computed by" (`bindings.csv`) or "shared from" (`input_map`) anywhere else. The
-  word "from" may stand in prose. The map layers, before the first ";" of a runs.csv
-  `input_map` or in a `bindings.csv` row (its version too), hold no such words, no other
-  run's id and no ";". Without `bindings.csv` a run with a loan needs a binding, so it must
-  answer a case or lend to a run that does.
+  word "from" may stand in prose. No run may be called "computed", "by", "run", "shared" or
+  "from". The map layers, before the first ";" of a runs.csv `input_map` or in a
+  `bindings.csv` row (its version too), hold no such words, no other run's id and no ";".
+  Without `bindings.csv` a run with a loan needs a binding, so it must answer a case or lend
+  to a run that does.
 - Author kind (`author_kind`): `ai_model` when the author text names an AI model, else
   `unknown`. A text names an AI model when `AI_MODEL_NAME` finds in it "Claude", "GPT",
   "Gemini", "Llama" or "Grok" followed by a version number, with at most one capitalised
@@ -339,6 +340,8 @@ _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)
 _SHARED_FROM = re.compile(r"(?<![\w.+@=-])shared from (\S+)\Z")
 _COMPUTED_BY = re.compile(r"(?<![\w.+@=-])computed by (?:run )?(\S+)\Z")
 _FROM_RUN = re.compile(r"(?<![\w.+@=-])from (\S+)\Z")
+# No run may be called one of the words before a lender: "shared from b" would hide it.
+_RESERVED_IDS = frozenset({"computed", "by", "run", "shared", "from"})
 # The words that state a loan, however they are written.
 _COMPUTED_BY_WORDS = re.compile(r"\bcomputed\s+by\b", re.IGNORECASE)
 _SHARED_FROM_WORDS = re.compile(r"\bshared\s+from\b", re.IGNORECASE)
@@ -1253,6 +1256,11 @@ def export_keycheck(
     for number, row in enumerate(run_rows, start=1):
         if row["run"] in runs_by_id:
             raise KeycheckError(f"runs.csv row {number}: run {row['run']!r} appears twice")
+        if row["run"].casefold() in _RESERVED_IDS:
+            raise KeycheckError(
+                f"runs.csv row {number}: no run may be called {row['run']!r}, a word that states "
+                "loans in the tables; give the run another id"
+            )
         runs_by_id[row["run"]] = row
 
     releases: dict[str, list[str]] = {}
