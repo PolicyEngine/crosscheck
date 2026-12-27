@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import random
 import shutil
 import tempfile
 from pathlib import Path
@@ -1114,6 +1115,92 @@ def test_a_longer_word_states_no_loan(words):
     ending, lending = patterns.get(words[:3], computed)
     with pytest.raises(KeycheckError, match="outside its ending"):
         keycheck._loans(words, ending, lending, "c", ["a", "c"], "")
+
+
+@pytest.mark.parametrize(
+    ("layers", "version"),
+    [
+        ("m; x shared from a", "1"),
+        ("m; x borrowed from a", "1"),
+        ("x computed by ghost", "1"),
+        ("m; n", "1"),
+        ("m", "1 (a)"),
+        ("m (a) on n", "1 on 2"),
+    ],
+)
+def test_a_loan_among_the_layers_of_a_binding_is_refused(tmp_path, layers, version):
+    loan_chain(tmp_path)
+    match = {"run": "c"}
+    set_cell(tmp_path, "bindings.csv", BINDINGS_COLUMNS, match, "input_map", layers)
+    set_cell(tmp_path, "bindings.csv", BINDINGS_COLUMNS, match, "input_map_version", version)
+    with pytest.raises(KeycheckError, match="place of the map layers.* inputs_from_other_runs"):
+        export_keycheck(tmp_path)
+
+
+ODD_IDS = ("a", "b", "a.", "a+", "a.-v", "m@1", "m", "on", "run", "input", "from", "by", "x=1")
+
+
+def odd_tables(directory, seed):
+    """Two lenders and a borrower with odd ids and odd words, sometimes with bindings.csv."""
+    pick = random.Random(seed)
+    names = pick.sample(ODD_IDS, 3)
+    with_bindings = pick.random() < 0.5
+    two_loans(directory, with_bindings=with_bindings, stated="", cell="")
+    new = dict(zip("abc", names, strict=True))
+    layers = [pick.choice(("m", "maps/x.py 1", "n")) for _ in range(pick.randint(1, 2))]
+    what = [pick.choice(("wages", "a sum from wages", "z, input", "")) for _ in range(2)]
+    ends = list(zip(what, names[:2], strict=True))
+    parts = ["; ".join(f"{w} {phrase} {n}".strip() for w, n in ends) for phrase in LOANS]
+    tables = [("runs.csv", RUNS_COLUMNS), ("answers.csv", ANSWERS_COLUMNS)]
+    if with_bindings:
+        tables.append(("bindings.csv", BINDINGS_COLUMNS))
+    for name, columns in tables:
+        rows = read_rows(directory / name)
+        for row in rows:
+            borrows = row["run"] == "c"
+            row["run"] = new[row["run"]]
+            if name == "runs.csv":
+                row["input_map"] = " on ".join(layers) + (f"; {parts[0]}" if borrows else "")
+            elif name == "bindings.csv":
+                row["input_map"] = " on ".join(layers)
+                row["input_map_version"] = " on ".join("1" for _ in layers)
+                row["inputs_from_other_runs"] = parts[1] if borrows else ""
+        write_rows(directory / name, columns, rows)
+    return new, with_bindings
+
+
+LOANS = ("shared from", "computed by")
+
+
+@pytest.mark.parametrize("block", range(8))
+def test_whatever_is_read_can_be_written_and_read_again(tmp_path, block):
+    """Every accepted table keeps both loans, and its projected rows give the same loans back."""
+    read = 0
+    for seed in range(block * 25, block * 25 + 25):
+        first, second = tmp_path / f"{seed}-first", tmp_path / f"{seed}-second"
+        first.mkdir()
+        second.mkdir()
+        new, with_bindings = odd_tables(first, seed)
+        try:
+            table = export_keycheck(first)
+        except KeycheckError:
+            continue
+        read += 1
+        write_rows(second / "models.csv", MODELS_COLUMNS, project_models(table))
+        write_rows(second / "runs.csv", RUNS_COLUMNS, project_runs(table))
+        write_rows(second / "answers.csv", ANSWERS_COLUMNS, project_answers(table))
+        if with_bindings:
+            write_rows(second / "bindings.csv", BINDINGS_COLUMNS, project_bindings(table))
+        key = ("s", "one", WORLD_2026)
+        for again in (table, export_keycheck(second)):
+            loans = again.binding(*key, new["c"]).inputs_from_runs
+            assert [item.run for item in loans] == [new["a"], new["b"]], seed
+            report = cell_status(
+                again, new["a"], (*key, "q", ""), WITHIN_ONE_DOLLAR, runs=[new["c"]]
+            )
+            assert report.status is CellStatus.resting_on_one_model, seed
+        assert project_runs(export_keycheck(second)) == project_runs(table), seed
+    assert read >= 5
 
 
 def test_two_loans_of_a_bindings_cell_project_to_one_part_each(tmp_path):

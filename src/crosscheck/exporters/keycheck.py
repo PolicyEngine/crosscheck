@@ -103,9 +103,10 @@ Mapping
   `inputs_from_other_runs` of `runs.csv`. It reads no loan from other words. So that none is
   lost, `KeycheckError` refuses a part that holds another run's id as a word of its own, or
   that says "computed by" (`bindings.csv`) or "shared from" (`input_map`) anywhere else. The
-  word "from" may stand in prose. The part of `input_map` before its first ";" holds map
-  layers and names no other run. Without `bindings.csv` a run with a loan needs a binding,
-  so it must answer a case or lend to a run that does.
+  word "from" may stand in prose. The map layers, before the first ";" of a runs.csv
+  `input_map` or in a `bindings.csv` row (each joined to its version), hold no such words,
+  no other run's id and no ";". Without `bindings.csv` a run with a loan needs a binding, so
+  it must answer a case or lend to a run that does.
 - Author kind (`author_kind`): `ai_model` when the author text names an AI model, else
   `unknown`. A text names an AI model when `AI_MODEL_NAME` finds in it "Claude", "GPT",
   "Gemini", "Llama" or "Grok" followed by a version number, with at most one capitalised
@@ -789,16 +790,28 @@ def _map_loans(
 ) -> tuple[str, list[tuple[str, str | None]]]:
     """Split a runs.csv input_map cell into its map layers and its later parts with their loans."""
     head, semicolon, later = text.partition(";")
-    others = _runs_named(head, run_ids) - {run_id}
-    if others or _SHARED_FROM_WORDS.search(head):
-        found = f"names the run {min(others)!r}" if others else "shares an input"
-        raise KeycheckError(
-            f"{where}: {head!r} {found} in the place of the map layers. Write the layers first, "
-            "or nothing, then a ';' and one loan per part"
-        )
+    _check_layers(
+        head, run_id, run_ids, where, "after a ';' that follows the layers, one loan per part"
+    )
     if not semicolon:
         return head, []
     return head, _loans(later, _SHARED_FROM, _SHARED_FROM_WORDS, run_id, run_ids, where)
+
+
+def _check_layers(layers: str, run_id: str, run_ids: Iterable[str], where: str, place: str) -> None:
+    """Refuse map layers that may state a loan, which belongs in the `place` named."""
+    others = _runs_named(layers, run_ids) - {run_id}
+    if others:
+        found = f"names the run {min(others)!r}"
+    elif _SHARED_FROM_WORDS.search(layers) or _COMPUTED_BY_WORDS.search(layers):
+        found = "says that a run lends an input"
+    elif ";" in layers:
+        found = "holds a ';'"
+    else:
+        return
+    raise KeycheckError(
+        f"{where}: {layers!r} {found} in the place of the map layers. Write a loan {place}"
+    )
 
 
 def _parse_input_map(
@@ -885,7 +898,9 @@ def _stated_lenders(row: Mapping[str, str], run_ids: Iterable[str], where: str) 
     return tuple(dict.fromkeys(lender for _, lender in loans if lender is not None))
 
 
-def _layers_from_bindings_row(row: Mapping[str, str], where: str) -> tuple[str, ...]:
+def _layers_from_bindings_row(
+    row: Mapping[str, str], run_ids: Iterable[str], where: str
+) -> tuple[str, ...]:
     maps, versions = row["input_map"], row["input_map_version"]
     if maps == "" and versions == "":
         return ()
@@ -902,7 +917,11 @@ def _layers_from_bindings_row(row: Mapping[str, str], where: str) -> tuple[str, 
                 f"{where}: the version {version!r} contains {LAYER_VERSION_SEPARATOR!r}, which "
                 "the exporter uses to join a layer and its version"
             )
-    return tuple(f"{n}{LAYER_VERSION_SEPARATOR}{v}" for n, v in zip(names, numbers, strict=True))
+    layers = [f"{n}{LAYER_VERSION_SEPARATOR}{v}" for n, v in zip(names, numbers, strict=True)]
+    # The text checked is the one that `project_runs` writes into input_map.
+    text = LAYER_SEPARATOR.join(layers)
+    _check_layers(text, row["run"], run_ids, where, "in inputs_from_other_runs")
+    return tuple(layers)
 
 
 def _borrowed_from_bindings_row(
@@ -1430,7 +1449,7 @@ def export_keycheck(
                     )
             case_keys[(row["case_set"], row["case_id"], world)] = None
             base[binding_key] = {
-                "input_maps": _layers_from_bindings_row(row, where),
+                "input_maps": _layers_from_bindings_row(row, runs_by_id, where),
                 "input_map_author": row["input_map_author"],
                 "input_map_author_kind": author_kind(row["input_map_author"]),
                 "inputs_from_runs": borrowed,
