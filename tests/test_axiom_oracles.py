@@ -811,7 +811,8 @@ def test_a_changed_tolerance_fails_even_when_the_verdicts_match() -> None:
     profile = result.table.tolerance_profile(result.profile_id)
     rules = tuple(
         replace(rule, absolute=math.nextafter(rule.absolute, math.inf))
-        if rule.quantity == AMOUNT else rule
+        if rule.quantity == AMOUNT
+        else rule
         for rule in profile.rules
     )
     table = replace(result.table, tolerance_profiles=(replace(profile, rules=rules),))

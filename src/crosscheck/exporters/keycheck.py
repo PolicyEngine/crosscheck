@@ -97,15 +97,15 @@ Mapping
   exported; the group-tagged `unexpressed_facts` and `map_computed` of `bindings.csv` are
   not exported either (the notes come from `answers.csv`). The differential names each of
   these.
-- Loans in words: the exporter splits a cell at each ";" and reads one loan from the end of a
-  part: "computed by <run id>" or "computed by run <run id>" in `bindings.csv`, "shared from
-  <run id>" after the first ";" of `input_map`, and "from <run id>" in the
+- Loans in words: the exporter splits a cell at each ";" and reads one loan from the end of
+  a part: "computed by <run id>" or "computed by run <run id>" in `bindings.csv`, "shared
+  from <run id>" after the first ";" of `input_map`, and "from <run id>" in the
   `inputs_from_other_runs` of `runs.csv`. It reads no loan from other words. So that none is
   lost, `KeycheckError` refuses a part that holds another run's id as a word of its own, or
   that says "computed by" (`bindings.csv`) or "shared from" (`input_map`) anywhere else. The
-  word "from" may stand in prose. The part of `input_map` before its first ";" states no
-  loan. Without `bindings.csv` a run with a loan needs a binding, so it must answer a case or
-  lend to a run that does.
+  word "from" may stand in prose. The part of `input_map` before its first ";" holds map
+  layers and names no other run. Without `bindings.csv` a run with a loan needs a binding,
+  so it must answer a case or lend to a run that does.
 - Author kind (`author_kind`): `ai_model` when the author text names an AI model, else
   `unknown`. A text names an AI model when `AI_MODEL_NAME` finds in it "Claude", "GPT",
   "Gemini", "Llama" or "Grok" followed by a version number, with at most one capitalised
@@ -789,10 +789,12 @@ def _map_loans(
 ) -> tuple[str, list[tuple[str, str | None]]]:
     """Split a runs.csv input_map cell into its map layers and its later parts with their loans."""
     head, semicolon, later = text.partition(";")
-    if _SHARED_FROM_WORDS.search(head):
+    others = _runs_named(head, run_ids) - {run_id}
+    if others or _SHARED_FROM_WORDS.search(head):
+        found = f"names the run {min(others)!r}" if others else "shares an input"
         raise KeycheckError(
-            f"{where}: {head!r} shares an input in the place of the map layers. Write the layers "
-            "first, or nothing, then a ';' and one loan per part"
+            f"{where}: {head!r} {found} in the place of the map layers. Write the layers first, "
+            "or nothing, then a ';' and one loan per part"
         )
     if not semicolon:
         return head, []
@@ -814,6 +816,12 @@ def _parse_input_map(
             )
         borrowed.append(_build(where, BorrowedInput, run=lender, what=what))
     return layers, tuple(borrowed)
+
+
+def _runs_named(text: str, run_ids: Iterable[str]) -> set[str]:
+    """Return the runs whose id stands in the text as a word of its own."""
+    words = {name for token in _ID_LETTERS.findall(text) for name in _spellings(token)}
+    return words & set(run_ids)
 
 
 def _spellings(token: str) -> set[str]:
@@ -853,8 +861,7 @@ def _loans(
         if lender == run_id:
             raise KeycheckError(f"{where}: run {run_id!r} takes an input from itself")
         rest = part if match is None or lender is None else part[: match.start()]
-        named = {name for token in _ID_LETTERS.findall(rest) for name in _spellings(token)}
-        others = sorted(named & known - {run_id, lender})
+        others = sorted(_runs_named(rest, known) - {run_id, lender})
         if others or (words is not None and words.search(rest)):
             found = f"names the run {others[0]!r}" if others else "says that a run lends an input"
             raise KeycheckError(
@@ -1647,7 +1654,7 @@ def _run_input_map(table: Table, run_id: str) -> str:
             b.input_maps,
             # The words of a bindings.csv cell cover all its loans; runs.csv takes one per part.
             tuple(
-                i.what if _SHARED_FROM.search(i.what) else f"input shared from {i.run}"
+                i.what if _SHARED_FROM.search(i.what) else f"shared from {i.run}"
                 for i in b.inputs_from_runs
             ),
         )
@@ -1682,12 +1689,14 @@ def project_runs(table: Table) -> list[dict[str, str]]:
     `model` is the key-check's own name for the model (as in `project_answers`). `period`
     comes from the policy world of the run's values and bindings, `input_map` is rebuilt
     from the run's bindings (the map layers joined by " on ", then "; " and each borrowed
-    input's text), and `input_map_author` is the author text all its bindings carry; each is
-    empty when the rows do not give one answer. `source` is the uri of the run's source with
-    role `RUN_SOURCE_ROLE`. `inputs_from_other_runs` and `shares_with_other_runs` come back
-    empty: the schema has no field for them. `conventions` is the run's `CONVENTIONS_SWITCH`
-    switch. A run whose convention files are not the ones that text names raises
-    `KeycheckError`: runs.csv has no other place for them.
+    input: its own text when that ends "shared from <run id>", else those words alone; the
+    text of a bindings.csv cell comes back in that table), and `input_map_author` is the
+    author text all its bindings carry; each is empty when the rows do not give one answer.
+    `source` is the uri of the run's source with role `RUN_SOURCE_ROLE`.
+    `inputs_from_other_runs` and `shares_with_other_runs` come back empty: the schema has no
+    field for them. `conventions` is the run's `CONVENTIONS_SWITCH` switch. A run whose
+    convention files are not the ones that text names raises `KeycheckError`: runs.csv has
+    no other place for them.
     """
     names = _keycheck_names(table)
     rows = []

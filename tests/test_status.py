@@ -818,7 +818,7 @@ def test_support_that_rests_on_the_subject_through_a_lenders_own_loan_never_coun
 
 
 def test_the_report_names_each_disagreement_that_lineage_left_out():
-    """"same" runs the subject's engine and disagrees; "ait1" is an AI run and only flags."""
+    """ "same" runs the subject's engine and disagrees; "ait1" is an AI run and only flags."""
     answers = {"subj": 100.0, "same": 50.0, "tx1": 100.0, "ait1": 50.0}
     report = status(make(answers))
     assert report.status is CellStatus.reproduced

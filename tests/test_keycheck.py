@@ -1083,9 +1083,10 @@ def test_prose_beside_a_loan_is_allowed_when_it_names_no_run(tmp_path):
 
 
 @pytest.mark.parametrize("with_bindings", [True, False])
-def test_a_loan_in_the_place_of_the_map_layers_is_refused(tmp_path, with_bindings):
+@pytest.mark.parametrize("head", ["x shared from a", "x borrowed from a", "maps/m.py 1.0 (a)"])
+def test_a_loan_in_the_place_of_the_map_layers_is_refused(tmp_path, with_bindings, head):
     two_loans(tmp_path, with_bindings=with_bindings, stated="y from b", cell="y computed by b")
-    words = "x shared from a; y shared from b"
+    words = head + "; y shared from b"
     set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", words)
     with pytest.raises(KeycheckError, match="place of the map layers"):
         export_keycheck(tmp_path)
@@ -1120,7 +1121,11 @@ def test_two_loans_of_a_bindings_cell_project_to_one_part_each(tmp_path):
     two_loans(tmp_path, with_bindings=True, stated="x from a; y from b", cell=cell)
     table = export_keycheck(tmp_path)
     loans = keycheck._run_input_map(table, "c").split("; ")[1:]
-    assert loans == ["input shared from a", "input shared from b"]
+    assert loans == ["shared from a", "shared from b"]
+    # The text the exporter writes is text it reads, whatever the runs are called.
+    runs = ["a", "b", "c", "input", "run"]
+    _, again = keycheck._map_loans("; " + "; ".join(loans), "c", runs, "")
+    assert [lender for _, lender in again] == ["a", "b"]
 
 
 def test_the_input_map_comes_back_part_by_part(tmp_path):
