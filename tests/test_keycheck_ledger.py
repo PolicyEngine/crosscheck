@@ -751,9 +751,11 @@ def test_compare_on_the_runs_path_joins_beta_to_alpha_in_every_case():
     assert report["other_lineage_runs_match_without_borrowed_links"] == 8
 
 
-def test_linked_dissent_contests_without_belonging_to_another_lineage(tmp_path):
+@pytest.mark.parametrize("linked", [ALPHA, ALPHA_2025])
+def test_linked_dissent_contests_without_belonging_to_another_lineage(tmp_path, linked):
     results = copy_results(tmp_path)
-    set_cell(results, "runs.csv", {"run": BETA}, "conventions", "conv/alpha.py")
+    for run in (linked, BETA):
+        set_cell(results, "runs.csv", {"run": run}, "conventions", "conv/shared.py")
     report = compare_cell_status(results)
     assert report["cells_by_rule"]["apart_runs_without_agreement"] == 2
     # Only the three rows without a named peer match the empty other-lineage set.

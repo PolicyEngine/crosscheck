@@ -506,14 +506,15 @@ DIFFERENCE_RULES: Mapping[str, str] = MappingProxyType(
             "The key-check calls a cell reproduced when a run of another lineage gives the "
             "key's answer and no rule 2 reason holds, whatever a run that stands apart answers "
             "(docs/coverage.md rule 3; reproduction_scope says why the other run stands apart). "
-            "crosscheck calls the cell contested while a run of another lineage disagrees, "
-            "unless a closed ledger entry names that run in who_errs."
+            "crosscheck counts a non-AI disagreement even within a lineage unless an engine "
+            "computed both answers or a closed ledger entry sets that run aside in this cell."
         ),
         "apart_runs_without_agreement": (
-            "Where runs of another lineage answer, none gives the key's answer and no entry "
-            "disputes the key, the key-check leaves the cell resting on one model "
-            "(docs/coverage.md rule 4). crosscheck calls it contested: a run of another "
-            "lineage disagrees and no closed ledger entry sets it aside."
+            "Where no other lineage gives the key's answer and no entry disputes the key, "
+            "the key-check leaves the cell resting on one model (docs/coverage.md rule 4). "
+            "crosscheck counts a non-AI disagreement unless an engine computed both answers "
+            "or a closed ledger entry sets that run aside in this cell. Shared maps, "
+            "conventions and borrowed inputs alone do not exclude dissent."
         ),
         "subject_not_answered": (
             "crosscheck gives no status where the subject run holds no answered value "
@@ -2445,8 +2446,10 @@ def compare_cell_status(
     quantity); `cells_by_rule`; `rules` (`DIFFERENCE_RULES`); `every_difference_has_a_named_rule`;
     `cells_with_an_answered_subject`; `other_lineage_runs_match_without_borrowed_links` and
     `agreeing_runs_match_without_borrowed_links` (of the cells with an answered subject,
-    those where the copy's runs of another lineage, and its agreeing runs, are the
-    key-check's `agreeing_runs` and `apart_runs`, and its `agreeing_runs`); and
+    those where the copy's answered runs outside the subject's lineage match the union of
+    `agreeing_runs` and `apart_runs`, and those where its supporting runs match
+    `agreeing_runs`). Lineage here partitions all runs for this case and quantity on the
+    copy. A run in the subject's part can still contest the cell. The report also gives
     `cells_an_open_entry_covers` and `cells_a_closed_entry_covers`. It holds no case id.
     """
     results = Path(results_dir)
@@ -2456,6 +2459,7 @@ def compare_cell_status(
     if table is None:
         table = export_keycheck(results)
     unlinked_table = _without_borrowed_links(table)
+    run_ids = [run.id for run in table.runs]
     case_sets: dict[tuple[str, str], set[str]] = {}
     for case in table.cases:
         case_sets.setdefault((case.case_id, case.policy_world), set()).add(case.case_set)
@@ -2502,7 +2506,9 @@ def compare_cell_status(
             with_subject += 1
             hand_agreeing = set(_parts(row["agreeing_runs"]))
             hand_other = hand_agreeing | set(_parts(row["apart_runs"]))
-            other = set(unlinked.agreeing) | set(unlinked.disagreeing) | set(unlinked.set_aside)
+            parts = lineages(unlinked_table, run_ids, case=cell[:3], quantity=cell[3])
+            own = next(part for part in parts if subject in part)
+            other = {r for r in run_ids if r not in own and (*cell, r) in answered}
             other_match += hand_other == other
             agreeing_match += hand_agreeing == set(unlinked.agreeing)
         open_cover += bool(report.open_entries)

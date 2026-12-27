@@ -180,6 +180,8 @@ Each case and run in `answers.csv` needs a binding. Each lender needs one in the
 
 `differential` exports the tables, writes and reads a store, projects the rows back to the tables' columns and compares them cell by cell. `SCHEMA_GAPS` names every place where the tables and the schema do not meet.
 
+`compare_cell_status` compares the hand-built statuses with crosscheck's. To check the key-check's list of runs from other lineages, it disables borrowed links and partitions all runs for the case and quantity. It counts only runs that answered the cell outside the subject's part. An engine can disagree within that part and still contest the cell.
+
 ### Local evidence
 
 Run `scripts/axiom_oracles_census.py DATA_DIR` or `scripts/keycheck_differential.py RESULTS_DIR` with Python from a crosscheck checkout. Each writes a local JSON report under `evidence/` with the UTC date, the source commit and the crosscheck commit. Supply `--source-commit SHA` for data outside its source checkout. Otherwise the script reads Git HEAD at the data directory. Use clean checkouts so the commits describe the files. Git ignores `evidence/`.
