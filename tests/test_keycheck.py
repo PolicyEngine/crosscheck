@@ -1008,24 +1008,65 @@ def test_a_binding_must_name_every_lender_of_the_run(tmp_path, stated):
         export_keycheck(tmp_path)
 
 
+LOAN_WORDS = {
+    "input_map": ("runs.csv", RUNS_COLUMNS, "c; ", "shared from"),
+    "stated": ("runs.csv", RUNS_COLUMNS, "", "from"),
+    "binding": ("bindings.csv", BINDINGS_COLUMNS, "", "computed by"),
+}
+
+
+def with_words(directory, column, words, *, with_bindings=True):
+    """The two-lender tables, with one cell of C written as `words` (LEND: the column's phrase)."""
+    cell = "x computed by a; y computed by b"
+    two_loans(directory, with_bindings=with_bindings, stated="", cell=cell)
+    name, columns, head, phrase = LOAN_WORDS[column]
+    field = "input_map" if column == "input_map" else "inputs_from_other_runs"
+    set_cell(directory, name, columns, {"run": "c"}, field, head + words.replace("LEND", phrase))
+    return directory
+
+
+@pytest.mark.parametrize("column", list(LOAN_WORDS))
+@pytest.mark.parametrize("words", ["x LEND a;y LEND b", " x LEND a ;  y, the sum, LEND b "])
+def test_each_part_of_a_cell_states_one_loan(tmp_path, column, words):
+    table = export_keycheck(with_words(tmp_path, column, words))
+    lenders = table.binding("s", "one", WORLD_2026, "c").inputs_from_runs
+    assert [item.run for item in lenders] == ["a", "b"]
+
+
+@pytest.mark.parametrize("column", list(LOAN_WORDS))
 @pytest.mark.parametrize(
     "words",
     [
-        "x shared from a;y shared from b",
-        "[x shared from a] and y shared from b",
-        "x and y shared from a, and b",
-        "Shared from run a; y shared  from b",
-        "x shared from a & b; more x shared from b",
+        "x LEND b and a\ny LEND b",
+        "x LEND b, a, y LEND b",
+        "x LEND b: a; y LEND b",
+        "x LEND b AND a; y LEND b",
+        "[x LEND a] and y LEND b",
+        "(a) lends x; y LEND b",
+        "x LEND b and a. Then y LEND b",
+        "x LEND a and b",
     ],
 )
-def test_every_lender_counts_however_the_cell_is_punctuated(tmp_path, words):
-    """The input map names A and B, so a binding that holds B alone loses a loan."""
-    named = keycheck._named_lenders(words, keycheck._SHARED_FROM_ANY, "c", ["a", "b"], "")
-    assert named == ("a", "b")
-    two_loans(tmp_path, with_bindings=True, stated="", cell="y computed by b")
-    set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", "c; " + words)
-    with pytest.raises(KeycheckError, match="'c' takes an input from 'a'"):
-        export_keycheck(tmp_path)
+def test_a_part_that_names_another_run_is_refused(tmp_path, column, words):
+    """Each of these may state a loan from A, which must not vanish."""
+    with pytest.raises(KeycheckError, match="'a'.* outside its ending|must end|names neither"):
+        export_keycheck(with_words(tmp_path, column, words))
+
+
+@pytest.mark.parametrize("column", ["input_map", "binding"])
+@pytest.mark.parametrize("words", ["x LEND ghost; y LEND b", "x LEND ghost, y LEND b"])
+def test_a_loan_from_an_unknown_run_is_refused(tmp_path, column, words):
+    with pytest.raises(KeycheckError, match="lends an input|does not list"):
+        export_keycheck(with_words(tmp_path, column, words))
+
+
+@pytest.mark.parametrize("lender", ["run", "a.", "a.-v", "a+1", "a@b", "a=1"])
+def test_a_lender_is_read_by_its_whole_id(lender):
+    text = f"x computed by run {lender}; y computed by b"
+    runs = ["a", "b", "run", lender]
+    ending, words = keycheck._COMPUTED_BY, keycheck._COMPUTED_BY_WORDS
+    parts = keycheck._loans(text, ending, words, "c", runs, "")
+    assert [found for _, found in parts] == [lender, "b"]
 
 
 def test_the_two_columns_of_runs_csv_may_name_different_lenders(tmp_path):
@@ -1035,37 +1076,16 @@ def test_the_two_columns_of_runs_csv_may_name_different_lenders(tmp_path):
     assert export_keycheck(tmp_path)
 
 
-@pytest.mark.parametrize("with_bindings", [True, False])
-@pytest.mark.parametrize("column", ["input_map", "inputs_from_other_runs"])
-def test_an_unknown_lender_is_refused(tmp_path, with_bindings, column):
-    cell = "x computed by a; y computed by b"
-    two_loans(tmp_path, with_bindings=with_bindings, stated="", cell=cell)
-    if column == "input_map":
-        value = "c; x shared from ghost; x shared from a; y shared from b"
-        set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, column, value)
-    elif with_bindings:
-        value = "z computed by ghost; " + cell
-        set_cell(tmp_path, "bindings.csv", BINDINGS_COLUMNS, {"run": "c"}, column, value)
-    else:
-        set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, column, "z from ghost")
-    with pytest.raises(KeycheckError, match="ghost|naming a run in runs.csv"):
-        export_keycheck(tmp_path)
+def test_prose_beside_a_loan_is_allowed_when_it_names_no_run(tmp_path):
+    words = "wages from the survey, kept whole; y from b"
+    assert export_keycheck(with_words(tmp_path, "stated", words))
 
 
-def test_prose_that_mentions_a_run_states_no_loan(tmp_path):
-    cell = "a value compared with run a, y computed by b"
-    two_loans(tmp_path, with_bindings=True, stated="a sum from wages, y from b", cell=cell)
-    change = "c; a value shared from b"
-    set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", change)
-    lenders = export_keycheck(tmp_path).binding("s", "one", WORLD_2026, "c").inputs_from_runs
-    assert [item.run for item in lenders] == ["b"]
-
-
-@pytest.mark.parametrize("longer", ["a.", "a.1", "a-1", "a+1"])
-def test_a_run_id_inside_a_longer_one_is_not_a_lender(longer):
-    text = f"x computed by {longer}; y computed by b"
-    named = keycheck._named_lenders(text, keycheck._COMPUTED_BY_ANY, "c", ["a", "b", longer], "")
-    assert named == (longer, "b")
+def test_the_input_map_comes_back_part_by_part(tmp_path):
+    words = "x LEND a; y LEND b"
+    table = export_keycheck(with_words(tmp_path, "input_map", words, with_bindings=False))
+    lenders = table.binding("s", "one", WORLD_2026, "c").inputs_from_runs
+    assert [item.what for item in lenders] == ["x shared from a", "y shared from b"]
 
 
 # Refusals: the exporter never guesses
