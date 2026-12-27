@@ -969,6 +969,58 @@ def test_a_loan_cannot_use_a_binding_from_another_year(tmp_path, with_bindings):
         export_keycheck(tmp_path)
 
 
+def two_loans(directory, *, with_bindings, stated, cell):
+    """A and C agree. C borrows from both A and B, and B borrows from nobody."""
+    loan_chain(directory, with_bindings=with_bindings)
+    a, b, c = read_rows(directory / "runs.csv")
+    b.update(input_map="b", inputs_from_other_runs="")
+    c.update(input_map="c; x shared from a; y shared from b", inputs_from_other_runs=stated)
+    write_rows(directory / "runs.csv", RUNS_COLUMNS, [a, b, c])
+    if with_bindings:
+        a, b, c = read_rows(directory / "bindings.csv")
+        b["inputs_from_other_runs"] = ""
+        c["inputs_from_other_runs"] = cell
+        write_rows(directory / "bindings.csv", BINDINGS_COLUMNS, [a, b, c])
+
+
+@pytest.mark.parametrize("with_bindings", [True, False])
+def test_a_cell_that_names_two_lenders_keeps_both(tmp_path, with_bindings):
+    """If only the last lender counted, C would reproduce A's answer with A's own input."""
+    cell = "x computed by a; y computed by run b"
+    two_loans(tmp_path, with_bindings=with_bindings, stated="x from a; y from b", cell=cell)
+    table = export_keycheck(tmp_path)
+    key = ("s", "one", WORLD_2026, "q", "")
+    assert [i.run for i in table.binding(*key[:3], "c").inputs_from_runs] == ["a", "b"]
+    report = cell_status(table, "a", key, WITHIN_ONE_DOLLAR, runs=["c"])
+    assert report.status is CellStatus.resting_on_one_model
+
+
+@pytest.mark.parametrize("stated", ["x from a; y from b", "y from b", ""])
+def test_a_binding_must_name_every_lender_of_the_run(tmp_path, stated):
+    """runs.csv names A in one column or the other, and the bindings row names B alone."""
+    two_loans(tmp_path, with_bindings=True, stated=stated, cell="y computed by b")
+    with pytest.raises(KeycheckError, match="'c' takes an input from 'a'"):
+        export_keycheck(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("with_bindings", "stated", "cell", "input_map"),
+    [
+        (True, "b gives y; x from a", "x computed by a; y computed by b", None),
+        (True, "x from a; y from b", "b gives y; x computed by a", None),
+        (False, "", "", "c; b gives y and x is shared from a"),
+    ],
+)
+def test_a_cell_that_names_a_run_in_no_readable_loan_is_refused(
+    tmp_path, with_bindings, stated, cell, input_map
+):
+    two_loans(tmp_path, with_bindings=with_bindings, stated=stated, cell=cell)
+    if input_map is not None:
+        set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", input_map)
+    with pytest.raises(KeycheckError, match="names the run"):
+        export_keycheck(tmp_path)
+
+
 # Refusals: the exporter never guesses
 
 

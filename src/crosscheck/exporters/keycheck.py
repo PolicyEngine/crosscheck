@@ -81,16 +81,17 @@ Mapping
   run, with `what` the part's text and `bears_on_answer` None, since `runs.csv` does not say
   for which cases the input bears on the answer. A later part that says anything else raises
   `KeycheckError`: crosscheck has no field for it. `input_map_author` is the run's cell.
-- Bindings, from `bindings.csv` (when it exists): one binding per row. Each case and run that
-  `answers.csv` names needs a row, as does each lender in the case where it lends, even
-  without answers. Every loan declared in `runs.csv`'s `inputs_from_other_runs` needs at
-  least one row naming that lender. Both paths require the same period on both sides of
-  each loan because a binding links runs within one policy world. A layer id joins each
-  " on " part of `input_map` with the matching part of `input_map_version` as
-  "<map>@<version>". `input_map_author` is the row's cell. A non-empty
-  `inputs_from_other_runs` cell must end "computed by <run id>" or "computed by run <run
-  id>"; it becomes a `BorrowedInput` whose `what` is the whole cell and whose
-  `bears_on_answer` is the `input_from_other_run_bears_on_answer` word ("true" or "false").
+- Bindings, from `bindings.csv` (when it exists): one binding per row. Each case and run
+  that `answers.csv` names needs a row, as does each lender in the case where it lends, even
+  without answers. Every loan declared in `runs.csv`, in `inputs_from_other_runs` or by
+  "shared from <run id>" in `input_map`, needs at least one row naming that lender. Both
+  paths require the same period on both sides of each loan because a binding links runs
+  within one policy world. A layer id joins each " on " part of `input_map` with the
+  matching part of `input_map_version` as "<map>@<version>". `input_map_author` is the row's
+  cell. A non-empty `inputs_from_other_runs` cell must end "computed by <run id>" or
+  "computed by run <run id>"; each run it names that way, one or several, becomes a
+  `BorrowedInput` whose `what` is the whole cell and whose `bears_on_answer` is the
+  `input_from_other_run_bears_on_answer` word ("true" or "false").
   The `records_sent` and `model_itemizes` columns have no field in the schema and are not
   exported; the group-tagged `unexpressed_facts` and `map_computed` of `bindings.csv` are
   not exported either (the notes come from `answers.csv`). The differential names each of
@@ -326,6 +327,10 @@ _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)
 _SHARED_FROM = re.compile(r"shared from (\S+)\Z")
 _COMPUTED_BY = re.compile(r"computed by (?:run )?(\S+)\Z")
 _FROM_RUN = re.compile(r"\bfrom (\S+)\Z")
+# The same words anywhere in a cell, which may name several lenders.
+_COMPUTED_BY_ANY = re.compile(r"\bcomputed by (?:run )?(\S+)")
+_FROM_ANY_RUN = re.compile(r"\bfrom (\S+)")
+_SHARED_FROM_ANY = re.compile(r"\bshared from (\S+)")
 _JURISDICTION = "us"
 _UNIT = "currency:USD"
 _PERIOD = "year"
@@ -793,24 +798,44 @@ def _parse_input_map(
             )
         if lender == run_id:
             raise KeycheckError(f"{where}: run {run_id!r} shares an input from itself")
+        _named_lenders(what, _SHARED_FROM, run_id, known, where)
         borrowed.append(_build(where, BorrowedInput, run=lender, what=what))
     return layers, tuple(borrowed)
 
 
-def _stated_lender(row: Mapping[str, str], run_ids: Iterable[str], where: str) -> str | None:
-    """Return the run a runs.csv inputs_from_other_runs cell names, or None when it is empty."""
+def _named_lenders(
+    text: str, named: re.Pattern[str], run_id: str, run_ids: Iterable[str], where: str
+) -> tuple[str, ...]:
+    """Return every run of runs.csv that `named` finds in the text, in order, each once.
+
+    The text may name another run only as a lender: a run id that `named` does not find is
+    refused, since a loan from it would be lost.
+    """
+    known = set(run_ids)
+    lenders = [match.group(1).rstrip(";,") for match in named.finditer(text)]
+    lenders = [lender for lender in dict.fromkeys(lenders) if lender in known]
+    if run_id in lenders:
+        raise KeycheckError(f"{where}: run {run_id!r} takes an input from itself")
+    words = {word.strip(".,:;()'\"") for word in text.split()}
+    for other in sorted((words & known) - {run_id, *lenders}):
+        raise KeycheckError(
+            f"{where}: {text!r} names the run {other!r}, but not in the words that say a run "
+            "lends an input; name each lender in its own part"
+        )
+    return tuple(lenders)
+
+
+def _stated_lenders(row: Mapping[str, str], run_ids: Iterable[str], where: str) -> tuple[str, ...]:
+    """Return the runs that a runs.csv inputs_from_other_runs cell names."""
     text = row["inputs_from_other_runs"]
     if text == "":
-        return None
+        return ()
     match = _FROM_RUN.search(text)
-    lender = match.group(1) if match else None
-    if lender is None or lender not in set(run_ids):
+    if match is None or match.group(1) not in set(run_ids):
         raise KeycheckError(
             f"{where}: inputs_from_other_runs must end 'from <run id>' naming a run in runs.csv"
         )
-    if lender == row["run"]:
-        raise KeycheckError(f"{where}: run {lender!r} takes an input from itself")
-    return lender
+    return _named_lenders(text, _FROM_ANY_RUN, row["run"], run_ids, where)
 
 
 def _layers_from_bindings_row(row: Mapping[str, str], where: str) -> tuple[str, ...]:
@@ -852,15 +877,16 @@ def _borrowed_from_bindings_row(
             )
         return ()
     match = _COMPUTED_BY.search(text)
-    lender = match.group(1) if match else None
-    if lender is None or lender not in set(run_ids):
+    if match is None or match.group(1) not in set(run_ids):
         raise KeycheckError(
             f"{where}: inputs_from_other_runs must end 'computed by <run id>' (or 'computed by "
             "run <run id>') naming a run in runs.csv"
         )
-    if lender == row["run"]:
-        raise KeycheckError(f"{where}: run {lender!r} takes an input from itself")
-    return (_build(where, BorrowedInput, run=lender, what=text, bears_on_answer=bears),)
+    lenders = _named_lenders(text, _COMPUTED_BY_ANY, row["run"], run_ids, where)
+    return tuple(
+        _build(where, BorrowedInput, run=lender, what=text, bears_on_answer=bears)
+        for lender in lenders
+    )
 
 
 def _registry_model(name: str, kind: ModelKind, releases: Sequence[str], where: str) -> Model:
@@ -1208,14 +1234,14 @@ def export_keycheck(
     )
     runs = []
     periods: list[str] = []
-    stated_lenders: dict[str, str | None] = {}
+    stated_lenders: dict[str, tuple[str, ...]] = {}
     for number, row in enumerate(run_rows, start=1):
         where = f"runs.csv row {number}"
         if row["model"] not in model_ids:
             raise KeycheckError(f"{where}: model {row['model']!r} is not in models.csv")
         if row["period"] not in periods:
             periods.append(row["period"])
-        stated_lenders[row["run"]] = _stated_lender(row, runs_by_id, where)
+        stated_lenders[row["run"]] = _stated_lenders(row, runs_by_id, where)
         sources = []
         if row["source"]:
             sources.append(
@@ -1337,12 +1363,13 @@ def export_keycheck(
             if binding_key in base:
                 raise KeycheckError(f"{where}: the row repeats the binding {binding_key}")
             borrowed = _borrowed_from_bindings_row(row, runs_by_id, where)
-            lender = stated_lenders[row["run"]]
+            stated = stated_lenders[row["run"]]
             for item in borrowed:
-                if lender is not None and item.run != lender:
+                if stated and item.run not in stated:
                     raise KeycheckError(
                         f"{where}: the binding takes an input from {item.run!r}, but runs.csv "
-                        f"says run {row['run']!r} takes inputs from {lender!r}"
+                        f"says run {row['run']!r} takes inputs from "
+                        f"{', '.join(map(repr, stated))}"
                     )
             case_keys[(row["case_set"], row["case_id"], world)] = None
             base[binding_key] = {
@@ -1368,12 +1395,16 @@ def export_keycheck(
                         f"{world} for lender {item.run!r}, which run {run_id!r} borrows from"
                     )
                 loans.add((run_id, item.run))
-        for run_id, lender in stated_lenders.items():
-            if lender is not None and (run_id, lender) not in loans:
-                raise KeycheckError(
-                    f"runs.csv says run {run_id!r} takes an input from {lender!r}, but no row of "
-                    "bindings.csv takes one"
-                )
+        for run_id, stated in stated_lenders.items():
+            # The input map can name a lender that the other column leaves out.
+            later = runs_by_id[run_id]["input_map"].partition(";")[2]
+            shared = [found.rstrip(";,") for found in _SHARED_FROM_ANY.findall(later)]
+            for lender in dict.fromkeys((*stated, *shared)):
+                if lender in runs_by_id and (run_id, lender) not in loans:
+                    raise KeycheckError(
+                        f"runs.csv says run {run_id!r} takes an input from {lender!r}, but no "
+                        "row of bindings.csv takes one"
+                    )
     else:
         parsed = {
             run_id: _parse_input_map(
@@ -1381,13 +1412,14 @@ def export_keycheck(
             )
             for run_id, row in runs_by_id.items()
         }
-        for run_id, lender in stated_lenders.items():
+        for run_id, stated in stated_lenders.items():
             shared_from = sorted({item.run for item in parsed[run_id][1]})
-            if lender is not None and lender not in shared_from:
-                raise KeycheckError(
-                    f"runs.csv run {run_id!r}: inputs_from_other_runs names {lender!r}, but "
-                    f"input_map shares from {', '.join(map(repr, shared_from)) or 'no run'}"
-                )
+            for lender in stated:
+                if lender not in shared_from:
+                    raise KeycheckError(
+                        f"runs.csv run {run_id!r}: inputs_from_other_runs names {lender!r}, but "
+                        f"input_map shares from {', '.join(map(repr, shared_from)) or 'no run'}"
+                    )
             for source in shared_from:
                 check_loan_period(run_id, source)
         pending = list(notes)
