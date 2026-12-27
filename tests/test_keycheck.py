@@ -9,6 +9,7 @@ import importlib.util
 import json
 import math
 import random
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -1100,6 +1101,22 @@ def test_punctuation_hides_no_run(end):
         keycheck._loans(text, keycheck._FROM_RUN, None, "c", ["a+", "b", "c"], "")
 
 
+@pytest.mark.parametrize("word", ["shared", "computed", "from"])
+@pytest.mark.parametrize("mark", [".", "-", "+", "@", "="])
+def test_the_words_of_a_loan_inside_a_run_id_start_no_loan(word, mark):
+    """Cut out of the id, they would leave a lender's name unread."""
+    ending, words = {
+        "shared": (keycheck._SHARED_FROM, keycheck._SHARED_FROM_WORDS),
+        "computed": (keycheck._COMPUTED_BY, keycheck._COMPUTED_BY_WORDS),
+        "from": (keycheck._FROM_RUN, None),
+    }[word]
+    lender = f"a{mark}{word}"
+    rest = {"shared": " from b", "computed": " by b", "from": " b"}[word]
+    with pytest.raises(KeycheckError, match="outside its ending"):
+        text = f"x borrowed from {lender}{rest}"
+        keycheck._loans(text, ending, words, "c", [lender, "b", "c"], "")
+
+
 def test_a_run_whose_loan_no_binding_can_hold_is_refused(tmp_path):
     loan_chain(tmp_path, with_bindings=False)
     rows = [row for row in read_rows(tmp_path / "answers.csv") if row["run"] == "a"]
@@ -1126,6 +1143,9 @@ def test_a_longer_word_states_no_loan(words):
         ("m; n", "1"),
         ("m", "1 (a)"),
         ("m (a) on n", "1 on 2"),
+        ("x borrowed from a", "1"),
+        ("m", "a supplied x"),
+        ("m on x from a", "1 on 2"),
     ],
 )
 def test_a_loan_among_the_layers_of_a_binding_is_refused(tmp_path, layers, version):
@@ -1201,6 +1221,54 @@ def test_whatever_is_read_can_be_written_and_read_again(tmp_path, block):
             assert report.status is CellStatus.resting_on_one_model, seed
         assert project_runs(export_keycheck(second)) == project_runs(table), seed
     assert read >= 5
+
+
+CELL_WORDS = (
+    "x",
+    "sum",
+    "borrowed from",
+    "from",
+    "shared from",
+    "computed by",
+    "computed by run",
+) + ("and", "on", ";", ";", ",", ".", "(", ")", "@", "+", "ghost", "1")
+
+
+@pytest.mark.parametrize("block", range(6))
+def test_no_run_named_in_a_cell_vanishes(tmp_path, block):
+    """Random words in one cell of C: refused, or every run they name is a lender of C."""
+    cells = {
+        "runs.csv": (RUNS_COLUMNS, ("input_map", "inputs_from_other_runs")),
+        "bindings.csv": (
+            BINDINGS_COLUMNS,
+            ("input_map", "input_map_version", "inputs_from_other_runs"),
+        ),
+    }
+    pick, read = random.Random(block), 0
+    two_loans(tmp_path, with_bindings=True, stated="", cell="y computed by b")
+    set_cell(tmp_path, "runs.csv", RUNS_COLUMNS, {"run": "c"}, "input_map", "c; y shared from b")
+    start = {name: read_rows(tmp_path / name) for name in ("answers.csv", *cells)}
+    for _ in range(120):
+        lender = pick.choice(("a", "a.", "a+", "a.from", "a.shared", "a-computed", "a@1"))
+        name = pick.choice(list(cells))
+        columns, fields = cells[name]
+        field = pick.choice(fields)
+        words = pick.choices((*CELL_WORDS, lender, lender, lender, "b"), k=pick.randint(1, 6))
+        text = "".join(word + pick.choice((" ", " ", "")) for word in words)
+        for table, rows in start.items():
+            rows = [dict(row, run=lender) if row["run"] == "a" else dict(row) for row in rows]
+            if table == name:
+                next(row for row in rows if row["run"] == "c")[field] = text
+            header = ANSWERS_COLUMNS if table == "answers.csv" else cells[table][0]
+            write_rows(tmp_path / table, header, rows)
+        try:
+            loans = export_keycheck(tmp_path).binding("s", "one", WORLD_2026, "c").inputs_from_runs
+        except KeycheckError:
+            continue
+        read += 1
+        tokens = re.findall(r"[A-Za-z0-9._+@=-]+", text)
+        assert lender not in tokens or lender in [item.run for item in loans], (name, field, text)
+    assert read >= 10
 
 
 def test_two_loans_of_a_bindings_cell_project_to_one_part_each(tmp_path):

@@ -104,9 +104,9 @@ Mapping
   lost, `KeycheckError` refuses a part that holds another run's id as a word of its own, or
   that says "computed by" (`bindings.csv`) or "shared from" (`input_map`) anywhere else. The
   word "from" may stand in prose. The map layers, before the first ";" of a runs.csv
-  `input_map` or in a `bindings.csv` row (each joined to its version), hold no such words,
-  no other run's id and no ";". Without `bindings.csv` a run with a loan needs a binding, so
-  it must answer a case or lend to a run that does.
+  `input_map` or in a `bindings.csv` row (its version too), hold no such words, no other
+  run's id and no ";". Without `bindings.csv` a run with a loan needs a binding, so it must
+  answer a case or lend to a run that does.
 - Author kind (`author_kind`): `ai_model` when the author text names an AI model, else
   `unknown`. A text names an AI model when `AI_MODEL_NAME` finds in it "Claude", "GPT",
   "Gemini", "Llama" or "Grok" followed by a version number, with at most one capitalised
@@ -335,9 +335,10 @@ _STATUS_FOR = {
 }
 _BEARS_WORDS = {"true": True, "false": False, "": None}
 _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
-_SHARED_FROM = re.compile(r"\bshared from (\S+)\Z")
-_COMPUTED_BY = re.compile(r"\bcomputed by (?:run )?(\S+)\Z")
-_FROM_RUN = re.compile(r"\bfrom (\S+)\Z")
+# A run id such as "a.from" can hold the words, so they start where no id goes on.
+_SHARED_FROM = re.compile(r"(?<![\w.+@=-])shared from (\S+)\Z")
+_COMPUTED_BY = re.compile(r"(?<![\w.+@=-])computed by (?:run )?(\S+)\Z")
+_FROM_RUN = re.compile(r"(?<![\w.+@=-])from (\S+)\Z")
 # The words that state a loan, however they are written.
 _COMPUTED_BY_WORDS = re.compile(r"\bcomputed\s+by\b", re.IGNORECASE)
 _SHARED_FROM_WORDS = re.compile(r"\bshared\s+from\b", re.IGNORECASE)
@@ -918,9 +919,9 @@ def _layers_from_bindings_row(
                 "the exporter uses to join a layer and its version"
             )
     layers = [f"{n}{LAYER_VERSION_SEPARATOR}{v}" for n, v in zip(names, numbers, strict=True)]
-    # The text checked is the one that `project_runs` writes into input_map.
-    text = LAYER_SEPARATOR.join(layers)
-    _check_layers(text, row["run"], run_ids, where, "in inputs_from_other_runs")
+    # Both cells as written, and the joined text that `project_runs` writes into input_map.
+    for text in (maps, versions, LAYER_SEPARATOR.join(layers)):
+        _check_layers(text, row["run"], run_ids, where, "in inputs_from_other_runs")
     return tuple(layers)
 
 
