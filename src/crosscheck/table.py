@@ -320,6 +320,12 @@ class Table:
         borrow inputs from, with their own derives-from chains) so that the sub-table passes
         `check()`; it holds no values or bindings of those runs. An unknown run id raises
         `KeyError`.
+
+        Selecting runs can drop a lender's own bindings, runs that link two others and
+        ledger entries. A status computed on the sub-table can then count dependent
+        agreement as independent support or miss a disagreement. To filter candidates
+        while retaining the evidence, use `cell_status(self, subject, cell, profile,
+        runs=run_ids)` on the full table.
         """
         if isinstance(run_ids, str):
             raise TypeError("Table.select_runs: expected run ids, not one string")

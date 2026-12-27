@@ -77,6 +77,8 @@ PolicyEngine's US and UK packages, and a source that names PolicyEngine without 
 
 Only runs that answered this cell can count. `runs=` limits which of them do, and changes no link between runs.
 
+**Filter candidates on the full table** with `cell_status(table, "A", cell, profile, runs=["C"])`. If C borrows from B and B borrows from A, the full table keeps both links even when B has no answer. `table.select_runs(["A", "C"])` keeps B's run record but drops its binding, so the subset can make C look like independent support for A. Selection can also drop other linking runs, dissenting answers and ledger entries.
+
 - A run may support the subject only when no chain of links (next section) joins the two. The chain may pass through any run of the table, even one with no answer.
 - A run may contest the subject unless one engine computed both answers: the model's own engine, an engine that hosts it, or an engine of a run it derives from.
 
@@ -197,7 +199,7 @@ Each invariant has Hypothesis property tests in `tests/test_properties.py`, over
 | Lineage is symmetric and transitive within a run set, and equals the closure of direct sharing. | `test_lineage_tokens_are_the_ones_the_spec_lists`, `test_lineages_partition_the_run_set`, `test_lineages_are_the_transitive_closure_of_direct_sharing`, `test_same_lineage_is_reflexive_symmetric_and_transitive`, `test_a_shared_token_never_splits_a_lineage` |
 | A tolerance profile changes no stored value, and widening one never turns agreement into disagreement. | `test_comparing_under_a_profile_changes_no_stored_value`, `test_widening_a_profile_never_turns_agreement_into_disagreement`, `test_compare_runs_agrees_exactly_where_the_profile_rule_says` |
 | Only a person closes a ledger entry. | `test_only_a_person_closes_a_ledger_entry`, `test_no_record_holds_an_entry_closed_by_anyone_but_a_person` |
-| A cell status is one of three words; AI answers only flag disagreements, and lineage keeps runs from counting under the two rules above; no added run hides a disagreement between others; an open ledger entry changes no status; closing one moves only the runs it names. | `test_cell_status_follows_the_spec_for_every_cell_and_subject`, `test_a_run_no_other_run_rests_on_hides_no_disagreement`, `test_an_open_ledger_entry_changes_no_cell_status`, `test_closing_an_entry_moves_only_the_runs_it_names` |
+| A cell status is one of three words. AI answers only flag disagreements. Links for the cell block support. Only a shared computing engine excludes otherwise eligible dissent. Filtering candidates preserves how each remaining run counts. An open entry changes no status. Closing one affects only the runs and cells it covers. | `test_cell_status_follows_the_spec_for_every_cell_and_subject`, `test_a_run_no_other_run_rests_on_hides_no_disagreement`, `test_filtering_candidates_preserves_evidence_for_each_remaining_run`, `test_an_open_ledger_entry_changes_no_cell_status`, `test_closing_an_entry_moves_only_the_runs_it_names` |
 | The content hash ignores build order. | `test_build_order_changes_no_hash_and_no_file` |
 | Merge is commutative and associative, and joins a model's release lists. | `test_merge_is_commutative_and_associative`, `test_a_merge_lists_the_union_of_each_models_releases`, `test_tables_that_differ_only_in_releases_merge_into_their_union` |
 
