@@ -74,16 +74,18 @@ Mapping
 - Quantities: one per distinct quantity id, an amount in "currency:USD" for the period
   "year" (the README: "What is measured, in dollars for the year").
 - Bindings, from `runs.csv` (when there is no `bindings.csv`): one binding per case and run
-  that `answers.csv` names. The `input_map` cell's part before the first ";" names the map
+  that `answers.csv` names and for each lender reached from it in that case, however far
+  back. The `input_map` cell's part before the first ";" names the map
   layers joined by " on ", and each becomes one `input_maps` entry. Each later part must say
   "shared from <run id>"; it becomes a `BorrowedInput` from that run on every binding of the
   run, with `what` the part's text and `bears_on_answer` None, since `runs.csv` does not say
   for which cases the input bears on the answer. A later part that says anything else raises
   `KeycheckError`: crosscheck has no field for it. `input_map_author` is the run's cell.
 - Bindings, from `bindings.csv` (when it exists): one binding per row. Each case and run that
-  `answers.csv` names, answered or not, needs a row, and a run that takes an input from
-  another run by `runs.csv` needs at least one row that names the lender; else
-  `KeycheckError`, for a link that `runs.csv` states would be lost. A layer id joins each
+  `answers.csv` names needs a row, as does each lender in the case where it lends, even
+  without answers. Every loan declared in `runs.csv`'s `inputs_from_other_runs` needs at
+  least one row naming that lender. Both paths require the same period on both sides of
+  each loan because a binding links runs within one policy world. A layer id joins each
   " on " part of `input_map` with the matching part of `input_map_version` as
   "<map>@<version>". `input_map_author` is the row's cell. A non-empty
   `inputs_from_other_runs` cell must end "computed by <run id>" or "computed by run <run
@@ -1129,7 +1131,8 @@ def export_keycheck(
     other than the expected one, an unknown kind or status word, a row whose model or period
     disagrees with `runs.csv`, a repeated key, a value that is not a decimal number, an
     input map part it cannot read, a lending run that two columns name differently or that
-    bindings.csv leaves out, a case and run of answers.csv with no row in bindings.csv, in
+    bindings.csv leaves out, a loan across periods, a missing binding for a case and run
+    named by answers.csv or needed by another binding, in
     registry mode a model the registry does not name, and in the cause tables an unknown
     kind or entry status, a cell whose run, table, case or quantity the other tables do not
     hold, an answerer paired with two runs in one table or with none in its law years, and
@@ -1306,6 +1309,15 @@ def export_keycheck(
             if parts:
                 columns[column].append((row["quantity"], parts))
 
+    def check_loan_period(borrower: str, lender: str) -> None:
+        period = runs_by_id[borrower]["period"]
+        source_period = runs_by_id[lender]["period"]
+        if source_period != period:
+            raise KeycheckError(
+                f"runs.csv: run {borrower!r} in {period} borrows from {lender!r} in "
+                f"{source_period}, but a loan needs a binding in the same period"
+            )
+
     base: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     if from_bindings_csv:
         for number, row in enumerate(binding_rows, start=1):
@@ -1345,13 +1357,18 @@ def export_keycheck(
                     f"{run_id!r}, which answers.csv names; without one, the run's map layers and "
                     "borrowed inputs for the case would be lost"
                 )
-        lenders_in_bindings: dict[str, set[str]] = {}
-        for (_, _, _, run_id), fields in base.items():
-            found = lenders_in_bindings.setdefault(run_id, set())
-            found.update(item.run for item in fields["inputs_from_runs"])
-        for run_id, found in lenders_in_bindings.items():
-            lender = stated_lenders[run_id]
-            if lender is not None and lender not in found:
+        loans = set()
+        for (case_set, case_id, world, run_id), fields in base.items():
+            for item in fields["inputs_from_runs"]:
+                check_loan_period(run_id, item.run)
+                if (case_set, case_id, world, item.run) not in base:
+                    raise KeycheckError(
+                        f"bindings.csv holds no row for case {case_id!r} of {case_set!r} in "
+                        f"{world} for lender {item.run!r}, which run {run_id!r} borrows from"
+                    )
+                loans.add((run_id, item.run))
+        for run_id, lender in stated_lenders.items():
+            if lender is not None and (run_id, lender) not in loans:
                 raise KeycheckError(
                     f"runs.csv says run {run_id!r} takes an input from {lender!r}, but no row of "
                     "bindings.csv takes one"
@@ -1370,7 +1387,13 @@ def export_keycheck(
                     f"runs.csv run {run_id!r}: inputs_from_other_runs names {lender!r}, but "
                     f"input_map shares from {', '.join(map(repr, shared_from)) or 'no run'}"
                 )
-        for binding_key in notes:
+            for source in shared_from:
+                check_loan_period(run_id, source)
+        pending = list(notes)
+        while pending:
+            binding_key = pending.pop()
+            if binding_key in base:
+                continue
             run_id = binding_key[3]
             layers, borrowed = parsed[run_id]
             author = runs_by_id[run_id]["input_map_author"]
@@ -1380,17 +1403,16 @@ def export_keycheck(
                 "input_map_author_kind": author_kind(author),
                 "inputs_from_runs": borrowed,
             }
+            pending.extend((*binding_key[:3], item.run) for item in borrowed)
 
     bindings = []
-    for binding_key in sorted(set(base) | set(notes)):
+    for binding_key in sorted(base):
         case_set, case_id, world, run_id = binding_key
         where = f"binding {binding_key}"
         columns = notes.get(binding_key, {"unexpressed_facts": [], "map_computed": []})
-        fields = base.get(binding_key, {})
+        fields = base[binding_key]
         transform = _notes(columns["map_computed"], f"{where} map_computed")
         not_taken = _notes(columns["unexpressed_facts"], f"{where} unexpressed_facts")
-        if not fields and not transform and not not_taken:
-            continue
         bindings.append(
             _build(
                 where,

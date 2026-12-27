@@ -172,7 +172,11 @@ recompute its match counts.
 crosscheck export keycheck RESULTS_DIR --out ROOT [--source-uri URI] [--models registry|as_written]
 ```
 
-`crosscheck.exporters.keycheck` reads the `answers.csv`, `runs.csv` and `models.csv` tables of PolicyEngine/policybench-key-check, with `bindings.csv`, `causes.csv` and `cause_cells.csv` when they exist. The key-check built those tables by hand before this schema existed, so they test the schema. When `bindings.csv` exists, it must hold a row for each case and run of `answers.csv`, and name each lender that `runs.csv` names; otherwise the export stops. `differential` exports the tables, writes and reads a store, projects the rows back to the tables' columns and compares them cell by cell; `SCHEMA_GAPS` names every place where the tables and the schema do not meet.
+`crosscheck.exporters.keycheck` reads the `answers.csv`, `runs.csv` and `models.csv` tables of PolicyEngine/policybench-key-check, with `bindings.csv`, `causes.csv` and `cause_cells.csv` when they exist. The key-check built those tables by hand before this schema existed, so they test the schema.
+
+Each case and run in `answers.csv` needs a binding. Each lender needs one in the same case and year, even if it has no answers. This applies all the way up the chain of loans. When `bindings.csv` exists, it must supply these rows and name each lender declared in `runs.csv`'s `inputs_from_other_runs` at least once for that borrower. Otherwise the exporter builds the bindings from the input maps in `runs.csv`. A missing lender, a missing required row or a loan across years stops the export.
+
+`differential` exports the tables, writes and reads a store, projects the rows back to the tables' columns and compares them cell by cell. `SCHEMA_GAPS` names every place where the tables and the schema do not meet.
 
 ### Local evidence
 

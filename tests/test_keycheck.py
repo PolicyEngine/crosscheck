@@ -1479,11 +1479,12 @@ def keycheck_tables(draw):
     ]
     n_runs = draw(st.integers(1, 4))
     run_ids = [f"run-{i}.{draw(_IDS)}" for i in range(n_runs)]
+    periods = {r: draw(st.sampled_from(["2024", "2025", "2026"])) for r in run_ids}
     runs = []
     for run_id in run_ids:
         layers = draw(st.lists(_LAYERS, max_size=3))
         text = " on ".join(layers)
-        lenders = [r for r in run_ids if r != run_id]
+        lenders = [r for r in run_ids if r != run_id and periods[r] == periods[run_id]]
         stated = ""
         if lenders and draw(st.booleans()):
             lender = draw(st.sampled_from(lenders))
@@ -1495,7 +1496,7 @@ def keycheck_tables(draw):
                 "run": run_id,
                 "model": draw(st.sampled_from(names)),
                 "release": draw(st.sampled_from(["", "1.0", "2.3.4", "test build 7"])),
-                "period": draw(st.sampled_from(["2024", "2025", "2026"])),
+                "period": periods[run_id],
                 "conventions": draw(st.sampled_from(["", "conventions (c.py)", "none: law"])),
                 "input_map": text,
                 "input_map_author": draw(_AUTHORS),
