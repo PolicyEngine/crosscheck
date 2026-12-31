@@ -24,7 +24,7 @@ def from_wide(frame, *, case_id, entity_type, entity_id, period, questions, miss
         ).reset_index(drop=True)
         empty = block.value.isna()
         for i in block.index[empty]:
-            rule = missing(col, frame.iloc[i]) if callable(missing) else missing.get(col)
+            rule = missing(col, frame.iloc[i]) if callable(missing) else (missing or {}).get(col)
             if rule is None:
                 raise ValueError(f"Set missing for {col} ({empty.sum()} empty cells)")
             block.loc[i, ["status", "reason"]] = rule

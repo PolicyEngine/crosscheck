@@ -49,15 +49,27 @@ class Run:
             raise ValueError("Set kind to rules_engine, published, ai_model or ruling")
         if not self.engine or not self.case_set or "" in vars(self).values():
             raise ValueError("Supply engine and case_set and use null for unknown fields")
+        if not isinstance(self.packages, dict) or not all(
+            isinstance(s, str) and s.strip() for pair in self.packages.items() for s in pair
+        ):
+            raise ValueError("Map package names to nonempty version strings")
+        if not isinstance(self.settings, dict) or not all(
+            isinstance(k, str) for k in self.settings
+        ):
+            raise ValueError("Map setting names to JSON values")
         if self.rows not in ("all", "partial") or (self.rows == "all") != (self.rows_note is None):
             raise ValueError("Use null rows_note for all or explain partial rows in rows_note")
+        if self.rows == "partial" and not self.rows_note.strip():
+            raise ValueError("Explain partial coverage in rows_note")
         json.dumps(self.settings, allow_nan=False)
         for item in self.sources:
-            name = PureWindowsPath(item["name"])
+            name = PureWindowsPath(item.get("name", ""))
             unsafe = any(p.startswith("~") or p == ".." for p in name.parts)
             if name.anchor or not name.parts or unsafe:
                 raise ValueError("Use a relative source name without a drive, ~ or ..")
-            if item["role"] not in ROLES:
+            if item.get("role") not in ROLES:
                 raise ValueError("Choose a documented source role such as answers")
-            if not re.fullmatch("[a-f0-9]{64}", item["sha256"]) or item["bytes"] < 0:
+            size = item.get("bytes")
+            digest = item.get("sha256", "")
+            if not re.fullmatch("[a-f0-9]{64}", digest) or not isinstance(size, int) or size < 0:
                 raise ValueError("Supply the source SHA256 and byte count")

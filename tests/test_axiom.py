@@ -108,3 +108,16 @@ def test_arguments(tmp_path):
         read_axiom_report(report(tmp_path, PAIR))
     with pytest.raises(ValueError, match="Supply a number"):
         read_axiom_report(report(tmp_path, CASE | {"axiom": "1"}))
+
+
+def test_invalid_pairs(tmp_path):
+    """Require usable entries even when a side reports errors."""
+    case = PAIR | {"matches": [{"left": 1, "right": 1}]}
+    with pytest.raises(IncompleteReport, match="Supply a complete report.*concept"):
+        read_axiom_report(report(tmp_path, case), entity_type="family")
+    case = PAIR | {"left_errors": "failed", "matches": None}
+    with pytest.raises(IncompleteReport, match="supply a list for matches"):
+        read_axiom_report(report(tmp_path, case), entity_type="family")
+    case = CASE | {"axiom": float("inf")}
+    with pytest.raises(ValueError, match="Supply only finite"):
+        read_axiom_report(report(tmp_path, case))

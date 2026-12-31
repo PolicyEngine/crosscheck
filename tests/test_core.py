@@ -255,3 +255,26 @@ def test_bad_tolerance_and_columns(tmp_path):
         compare((A, rows([1])), (B, rows([1])), tolerance=-1)
     with pytest.raises(ValueError, match="Supply exactly"):
         write_run(tmp_path, A, rows([1]).assign(extra=0))
+
+
+def test_metadata_types():
+    """Require mappings for settings and package versions, and meaningful partial notes."""
+    with pytest.raises(ValueError, match="Map setting names"):
+        replace(A, settings=[])
+    with pytest.raises(ValueError, match="Map package names"):
+        replace(A, packages={"alpha": ""})
+    with pytest.raises(ValueError, match="Explain partial"):
+        replace(A, rows="partial", rows_note=" ")
+    result = compare((A, rows([1])), (B, rows([1])), tolerance=0)
+    with pytest.raises(ValueError, match="Provide finite numeric"):
+        tally(result, weights={"0": float("nan")})
+
+
+def test_missing_manifest_entry(tmp_path):
+    """Both files of every published run must remain present and intact."""
+    write_run(tmp_path, A, rows([1]))
+    (tmp_path / "runs/alpha/answers.parquet").write_bytes(b"broken")
+    with pytest.raises(ValueError, match="Restore.*manifest"):
+        check_store(tmp_path)
+    with pytest.raises(ValueError, match="Restore.*manifest"):
+        read_run(tmp_path, A.id)

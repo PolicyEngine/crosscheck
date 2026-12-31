@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -36,8 +37,11 @@ def _pairs(case):
         return
     a, b = case["left_engine"], case["right_engine"]
     for key in ("matches", "mismatches"):
+        _require(isinstance(case.get(key, []), list), f"supply a list for {key}")
         for item in case.get(key, []):
+            _require(isinstance(item, dict), f"missing entry in {key}")
             _require("left" in item and "right" in item, "missing left or right value")
+            _require(item.get("concept"), "missing concept")
             values = {a: item["left"], b: item["right"]}
             yield a, b, item["concept"], values, key == "matches", item
 
@@ -45,6 +49,8 @@ def _pairs(case):
 def _value(value, error):
     if value is not None and not isinstance(value, (int, float)):
         raise ValueError("Supply a number, boolean or null for each engine value")
+    if value is not None and not math.isfinite(value):
+        raise ValueError("Supply only finite engine values")
     if error:
         return "error", None, str(error)
     if value is None:
@@ -76,6 +82,7 @@ def _metadata(provenance, engine):
 def read_axiom_report(path, *, entity_type=None, period=None):
     """Return (runs, verdicts). Verdicts carry row-aligned tolerances in attrs."""
     report = json.loads(Path(path).read_bytes())
+    _require(isinstance(report, dict), "missing report object")
     cases = report.get("cases")
     _require(isinstance(cases, list), "missing cases")
     _require(len(cases) == report.get("case_count"), "case_count differs or is absent")
@@ -91,6 +98,7 @@ def read_axiom_report(path, *, entity_type=None, period=None):
     laws = {}
     count = 0
     for case in cases:
+        _require(isinstance(case, dict), "missing case object")
         _require(case.get("case_id") is not None, "missing case_id")
         if "left_engine" in case:
             _require(case.get("right_engine"), "missing right_engine")
@@ -100,7 +108,7 @@ def read_axiom_report(path, *, entity_type=None, period=None):
         unit = entity_type or (case.get("metadata") or {}).get("axiom_entity")
         if not unit:
             raise ValueError("Supply entity_type when metadata.axiom_entity is absent")
-        unit = re.sub(r"[\s-]+", "_", unit.lower())
+        unit = re.sub(r"(?<=[a-z])(?=[A-Z])|[\s-]+", "_", unit).lower()
         seen = set()
         for a, b, q, values, match, info in _pairs(case):
             count += 1

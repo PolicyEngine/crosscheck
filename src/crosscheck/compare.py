@@ -102,6 +102,8 @@ def tally(comparison, by=(), weights=None):
         if set(rows.case_id) - weights.keys():
             raise ValueError("Provide weights for every case")
         rows["_weight"] = rows.case_id.map(weights)
+        if not all(isinstance(w, (float, int)) and isfinite(w) for w in rows["_weight"]):
+            raise ValueError("Provide finite numeric weights for every case")
         weighted = counts(groups["_weight"].sum())
         for name in OUTCOMES:
             result[f"weight_{name}"] = weighted[name]
