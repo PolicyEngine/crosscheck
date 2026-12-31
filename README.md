@@ -27,21 +27,27 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 from crosscheck import Run, compare, from_wide, read_run, share, tally, write_run
 
-tax = pd.DataFrame({
-    "case": ["oak", "oak", "elm", "ash"],
-    "tax": ["a", "b", "c", "d"],
-    "spm": ["u", "u", "v", "w"],
-    "alpha": [8, 8, 6, 9],
-    "beta": [8, 8, 7, None],
-})
+tax = pd.DataFrame(
+    {
+        "case": ["oak", "oak", "elm", "ash"],
+        "tax": ["a", "b", "c", "d"],
+        "spm": ["u", "u", "v", "w"],
+        "alpha": [8, 8, 6, 9],
+        "beta": [8, 8, 7, None],
+    }
+)
 units = tax.drop_duplicates(["case", "spm"])
 
 with TemporaryDirectory() as store:
     for engine in ("alpha", "beta"):
         run = Run(engine, engine, "rules_engine", "trees")
         answers = from_wide(
-            units, case_id="case", entity_type="spm_unit", entity_id="spm",
-            period="2041", questions={engine: "garden_benefit"},
+            units,
+            case_id="case",
+            entity_type="spm_unit",
+            entity_id="spm",
+            period="2041",
+            questions={engine: "garden_benefit"},
             missing={engine: ("no_answer", "household too large")},
         )
         write_run(store, run, answers)
