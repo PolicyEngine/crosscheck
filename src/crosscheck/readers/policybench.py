@@ -1,0 +1,107 @@
+import csv
+import gzip
+import hashlib
+import json
+import math
+import re
+from collections import defaultdict
+from pathlib import Path
+
+import pandas as pd
+
+from ..answers import COLUMNS, KEY, answers
+from ..run import Run, source
+
+PERSON = re.compile(r"(head|spouse|child\d+|dependent\d+)_(.+)")
+
+
+def _row(case, variable, period, attempt, raw, error=None):
+    if match := PERSON.fullmatch(variable):
+        entity, unit, question = "person", match[1], "person_" + match[2]
+    else:
+        entity, unit, question = "household", case, variable
+    status, reason, value = "answered", None, None
+    if raw is None or raw == "":
+        status, reason = "no_answer", error or "the model gave no answer"
+    else:
+        try:
+            value = float(raw)
+            if not math.isfinite(value):
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            status, reason, value = "unreadable", "expected a finite number", None
+    text = raw if error is not None else None
+    return case, entity, unit, question, period, attempt, status, value, reason, None, text
+
+
+def _predictions(path, period):
+    with gzip.open(path, "rt", encoding="utf-8-sig", newline="") as stream:
+        for item in csv.DictReader(stream):
+            cid, variable = item["scenario_id"], item["variable"]
+            yield item["model"], _row(cid, variable, period, "1", item["prediction"], item["error"])
+
+
+def _reference(outputs, readings, period):
+    households = {str(h["scenario_id"]): h for h in json.loads(readings.read_bytes())["households"]}
+    with outputs.open(encoding="utf-8-sig", newline="") as stream:
+        for item in csv.DictReader(stream):
+            cid, variable = item["scenario_id"], item["variable"]
+            h = households.get(cid)
+            if h is None:
+                yield "ruling", _row(cid, variable, period, "1", item["value"])
+            elif variable not in h["outputs"]:
+                for row in h["rows"]:
+                    attempt = "-".join(map(str, row["readings"]))
+                    yield "ruling", _row(cid, variable, period, attempt, item["value"])
+    for cid, h in households.items():
+        for row in h["rows"]:
+            attempt = "-".join(map(str, row["readings"]))
+            for variable, value in zip(h["outputs"], row["values"], strict=True):
+                yield "ruling", _row(cid, variable, period, attempt, value)
+
+
+def _frames(records):
+    # Bound the lifetime of Python strings even if the models are interleaved.
+    parts = defaultdict(list)
+    batch = []
+
+    def flush():
+        groups = defaultdict(list)
+        for name, row in batch:
+            groups[name].append(row)
+        for name, rows in groups.items():
+            parts[name].append(answers(pd.DataFrame(rows, columns=COLUMNS)))
+        batch.clear()
+
+    for record in records:
+        batch.append(record)
+        if len(batch) >= 50000:
+            flush()
+    if batch:
+        flush()
+    for model, blocks in parts.items():
+        frame = pd.concat(blocks, ignore_index=True)
+        if len(blocks) > 1 and frame.duplicated(KEY).any():
+            raise ValueError("Keep one row per answer key across batches")
+        yield model, frame
+
+
+def read_policybench(folder, *, country, period):
+    """Read model predictions and expand accepted readings into separate attempts."""
+    folder = Path(folder)
+    predictions = folder / "predictions.csv.gz"
+    outputs = folder / "reference_outputs.csv"
+    readings = folder / "reference_readings.json"
+    models = _predictions(predictions, period)
+    reference = _reference(outputs, readings, period)
+    runs = []
+    for kind, records, sources in (
+        ("ai_model", models, [source(predictions)]),
+        ("ruling", reference, [source(outputs), source(readings)]),
+    ):
+        for engine, frame in _frames(records):
+            key = json.dumps([country, period, kind, engine, sources]).encode()
+            run_id = "policybench-" + hashlib.sha256(key).hexdigest()[:24]
+            run = Run(run_id, engine, kind, f"policybench-{country}", sources=sources)
+            runs.append((run, frame))
+    return runs
