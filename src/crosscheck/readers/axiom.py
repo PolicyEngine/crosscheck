@@ -220,7 +220,7 @@ def read_axiom_report(path, *, case_set, publishable, entity_type=None, period=N
         engines = dict.fromkeys(map(str, engines))
     if isinstance(engines, dict) and "left" not in engines:
         read = {re.sub(r"_\d{4}$", "", engine) for engine in records}
-        extra = {re.sub(r"_\d{4}$", "", engine) for engine in engines} - read - {"versions"}
+        extra = engines.keys() - read - records.keys() - {"versions"}
         _require(not extra, f"no readable answers of {sorted(extra)}")
     origin = source(path)
     runs = []
