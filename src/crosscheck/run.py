@@ -1,0 +1,63 @@
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path, PureWindowsPath
+
+ROLES = ("answers", "households", "engine", "input_map", "questions", "other")
+
+
+def check_id(name):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,119}", name):
+        raise ValueError("Use a lowercase run id starting with a letter or digit, up to 120 chars")
+    if name.endswith(".") or re.match(r"(con|prn|aux|nul|com\d|lpt\d)(\.|$)", name):
+        raise ValueError("Choose a portable run id without a trailing dot or reserved device name")
+
+
+def source(path, role="answers"):
+    path = Path(path)
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"name": path.name, "role": role, "bytes": path.stat().st_size, "sha256": digest}
+
+
+@dataclass(frozen=True)
+class Run:
+    id: str
+    engine: str
+    kind: str
+    case_set: str
+    release: str | None = None
+    build_date: str | None = None
+    packages: dict = field(default_factory=dict)
+    law: str | int | None = None
+    view: str | None = None
+    settings: dict = field(default_factory=dict)
+    input_map: str | None = None
+    sources: list = field(default_factory=list)
+    rows: str = "all"
+    rows_note: str | None = None
+    made_on: str | None = None
+    note: str | None = None
+    format: str = "crosscheck.run.v1"
+
+    def __post_init__(self):
+        check_id(self.id)
+        if self.format != "crosscheck.run.v1":
+            raise ValueError("Use format crosscheck.run.v1")
+        if self.kind not in ("rules_engine", "published", "ai_model", "ruling"):
+            raise ValueError("Set kind to rules_engine, published, ai_model or ruling")
+        if not self.engine or not self.case_set or "" in vars(self).values():
+            raise ValueError("Supply engine and case_set and use null for unknown fields")
+        if self.rows not in ("all", "partial") or (self.rows == "all") != (self.rows_note is None):
+            raise ValueError("Use null rows_note for all or explain partial rows in rows_note")
+        json.dumps(self.settings, allow_nan=False)
+        for item in self.sources:
+            name = PureWindowsPath(item["name"])
+            unsafe = any(p.startswith("~") or p == ".." for p in name.parts)
+            if name.anchor or not name.parts or unsafe:
+                raise ValueError("Use a relative source name without a drive, ~ or ..")
+            if item["role"] not in ROLES:
+                raise ValueError("Choose a documented source role such as answers")
+            if not re.fullmatch("[a-f0-9]{64}", item["sha256"]) or item["bytes"] < 0:
+                raise ValueError("Supply the source SHA256 and byte count")

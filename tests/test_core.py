@@ -1,0 +1,257 @@
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pandas as pd
+import pytest
+import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from crosscheck import (
+    Run,
+    check_questions,
+    check_store,
+    compare,
+    from_wide,
+    list_runs,
+    read_run,
+    scope_gaps,
+    share,
+    tally,
+    write_run,
+)
+from crosscheck.compare import OUTCOMES
+
+A = Run("alpha", "alpha", "published", "garden")
+B = Run("beta", "beta", "rules_engine", "garden")
+
+
+def wide(frame, col="x", **kwargs):
+    return from_wide(
+        frame,
+        case_id="id",
+        entity_type="spm_unit",
+        entity_id="unit",
+        period="2041",
+        questions={col: "seed"},
+        missing=kwargs.get("missing", {col: ("no_answer", "too large")}),
+    )
+
+
+def rows(values):
+    return wide(pd.DataFrame({"id": range(len(values)), "unit": "u", "x": values}))
+
+
+values = st.lists(st.one_of(st.none(), st.integers(-20, 20)), max_size=9)
+
+
+@settings(max_examples=35, deadline=None)
+@given(values)
+def test_storage(values):
+    """All rows round-trip and reversing their order leaves every byte unchanged."""
+    frame = rows(values)
+    with TemporaryDirectory() as temp:
+        first, second = Path(temp) / "a", Path(temp) / "b"
+        write_run(first, A, frame)
+        write_run(second, A, frame.iloc[::-1])
+        for p in first.rglob("*"):
+            if p.is_file():
+                assert p.read_bytes() == (second / p.relative_to(first)).read_bytes()
+        run, result = read_run(first, A.id)
+        assert run == A
+        pd.testing.assert_frame_equal(frame, result)
+
+
+@settings(max_examples=40, deadline=None)
+@given(values, values)
+def test_mirror(x, y):
+    """Swapping runs mirrors outcomes and signs, counts every row and excludes missing values."""
+    left, right = (A, rows(x)), (B, rows(y))
+    ab = compare(left, right, tolerance=1)
+    ba = compare(right, left, tolerance=1)
+    mirror = {"left_only": "right_only", "right_only": "left_only"}
+    assert list(ab.rows.outcome.replace(mirror)) == list(ba.rows.outcome)
+    assert ab.rows.difference.equals(-ba.rows.difference)
+    assert tally(ab)[OUTCOMES].sum().sum() == max(len(x), len(y))
+    assert ab.rows.query("outcome == 'within'")[["value_left", "value_right"]].notna().all().all()
+
+
+def test_three_counts():
+    """One table supports both denominators and independent stored verdicts."""
+    left, right = (A, rows([5, 8, None, None])), (B, rows([5, 9, 0, None]))
+    result = compare(left, right, tolerance={"seed": 0})
+    counts = tally(result, by="question", weights=dict(zip("0123", [2, 1, 1, 1])))
+    assert share(counts, unanswered="counts_against").share.item() == 0.25
+    assert share(counts, unanswered="left_out").share.item() == 0.5
+    assert share(counts, unanswered="counts_against").weight_share.item() == 0.4
+    verdicts = [True, True, False, False]
+    report = compare(left, right, tolerance=0, relative=1 / 9)
+    assert list(report.rows.outcome == "within") == verdicts
+    assert share(tally(report), unanswered="counts_against").share.item() == 0.5
+    empty = compare((A, rows([None])), (B, rows([])), tolerance=0)
+    assert pd.isna(share(tally(empty), unanswered="left_out").share.item())
+
+
+def test_units():
+    """A shared benefit counts once and an oversized case keeps its refusal reason."""
+    frame = pd.DataFrame(
+        {
+            "id": ["a", "a", "b"],
+            "tax": ["i", "j", "k"],
+            "unit": ["u", "u", "v"],
+            "x": [3, 3, 4],
+            "y": [3, 3, None],
+        }
+    )
+    with pytest.raises(ValueError, match="Keep one row per unit"):
+        wide(frame)
+    units = frame.drop_duplicates(["id", "unit"])
+    left, right = wide(units), wide(units, "y", missing=lambda col, row: ("no_answer", "too large"))
+    result = compare((A, left), (B, right), tolerance=0)
+    assert list(result.rows.outcome) == ["within", "left_only"]
+    assert right.status.iloc[1] == "no_answer" and right.reason.iloc[1] == "too large"
+    with pytest.raises(ValueError, match="Set missing for y .*1 empty"):
+        wide(units, "y", missing={})
+
+
+def test_attempts():
+    """Both sides must explicitly select an existing alternative for each repeated case."""
+    both = pd.concat([rows([1]), rows([2]).assign(attempt="0")])
+    for side in ("left", "right"):
+        runs = [(A, both), (B, rows([2]))]
+        if side == "right":
+            runs.reverse()
+        for pick in ({}, {"0": "x"}):
+            with pytest.raises(ValueError, match=f"Supply pick_{side}"):
+                compare(*runs, tolerance=0, **{f"pick_{side}": pick})
+        result = compare(*runs, tolerance=0, **{f"pick_{side}": {"0": "0"}})
+        assert result.rows.outcome.item() == "within"
+
+
+def test_comparability():
+    """Require compatible complete runs, explicit rates and full mappings. Surface metadata gaps."""
+    a, b = (A, rows([1])), (B, rows([2]))
+    partial = replace(B, rows="partial", rows_note="sample", law="2041", view="small")
+    with pytest.raises(ValueError, match="Choose runs.*case_set"):
+        compare(a, (replace(B, case_set="orchard"), b[1]), tolerance=1)
+    with pytest.raises(ValueError, match="allow_partial=True"):
+        compare(a, (partial, b[1]), tolerance=1)
+    result = compare(a, (partial, b[1]), allow_partial=True, tolerance=1)
+    assert result.differences == {"law": "not known", "view": (None, "small")}
+    with pytest.raises(ValueError, match="same entity_type"):
+        compare(a, (B, b[1].assign(entity_type="person")), tolerance=1)
+    with pytest.raises(ValueError, match="shared period"):
+        compare(a, (B, b[1].assign(period="2042")), tolerance=1)
+    with pytest.raises(ValueError, match="Provide tolerance.*seed"):
+        compare(a, b, tolerance={})
+    with pytest.raises(ValueError, match="Provide weights"):
+        tally(result, weights={})
+    with pytest.raises(ValueError, match="Choose counts_against"):
+        share(tally(result), unanswered="ignore")
+    with pytest.raises(TypeError, match="unanswered"):
+        share(tally(result))
+    with pytest.raises(TypeError, match="tolerance"):
+        compare(a, b)
+
+
+@pytest.mark.parametrize("name", ["/a", "~", "~/x", "C:abc", r"C:\a", r"..\a", "a/../b", r"\\a\b"])
+def test_paths(name):
+    """Published sources must stay relative on Unix and Windows."""
+    with pytest.raises(ValueError, match="Use a relative"):
+        replace(A, sources=[{"name": name}])
+
+
+@pytest.mark.parametrize("name", ["", ".a", "A", "a/b", "a" * 121, "nul", "a."])
+def test_ids(name):
+    """Only portable run ids can become directories."""
+    with pytest.raises(ValueError, match="run id"):
+        replace(A, id=name)
+
+
+@pytest.mark.parametrize(
+    "changes, hint",
+    [
+        ({"value": float("inf")}, "finite"),
+        ({"value": float("nan")}, "finite"),
+        ({"status": "not_covered"}, "exactly"),
+        ({"status": "error", "value": None}, "Give a reason"),
+        ({"status": "other"}, "Choose a status"),
+        ({"period": "2041-13"}, "Use a year"),
+        ({"entity_type": "A"}, "Use lowercase"),
+        ({"question": ""}, "Fill in"),
+    ],
+)
+def test_invalid_answers(tmp_path, changes, hint):
+    """Reject malformed keys, statuses and amounts before publishing."""
+    with pytest.raises(ValueError, match=hint):
+        write_run(tmp_path, A, rows([1]).assign(**changes))
+
+
+def test_immutable(tmp_path):
+    """Rewrites are idempotent, changed runs need new ids and tampering is reported."""
+    write_run(tmp_path, A, rows([1]))
+    write_run(tmp_path, A, rows([1]))
+    check_store(tmp_path)
+    assert list_runs(tmp_path) == ["alpha"]
+    with pytest.raises(ValueError, match="Choose a new run id"):
+        write_run(tmp_path, A, rows([2]))
+    (tmp_path / "extra").touch()
+    with pytest.raises(ValueError, match="remove unknown.*extra"):
+        check_store(tmp_path)
+    (tmp_path / "runs/alpha/run.json").write_text("{}")
+    with pytest.raises(ValueError, match="Restore.*manifest"):
+        read_run(tmp_path, A.id)
+
+
+def test_questions(tmp_path):
+    """Report problems together and only compare explicit scope statements."""
+    path = tmp_path / "questions.yaml"
+    path.write_text("seed: {unit: bad, engines: {alpha: {scope: {x: bad}}}}")
+    with pytest.raises(ValueError) as exc:
+        check_questions(path)
+    fields = ["label", "what", "unit", "entity_type", "includes", "leaves_out", "source", "scope"]
+    for term in [*fields, "law"]:
+        assert term in str(exc.value)
+    q = {
+        "label": "Seeds",
+        "what": "Count seeds in the garden.",
+        "entity_type": "household",
+        "unit": "count",
+        "includes": ["peas", "beans"],
+        "leaves_out": [],
+        "law": None,
+        "engines": {
+            "alpha": {"source": "x", "scope": {"peas": "included", "beans": "excluded"}},
+            "beta": {"source": ["y"], "scope": {"peas": "no_input"}},
+        },
+    }
+    path.write_text(yaml.safe_dump({"seed": q}))
+    gaps = scope_gaps(check_questions(path), "seed", "alpha", "beta")
+    assert gaps == {"peas": ("included", "no_input")}
+
+
+@pytest.mark.parametrize(
+    "fields, hint",
+    [
+        ({"rows": "partial"}, "explain partial"),
+        ({"rows_note": "sample"}, "Use null"),
+        ({"format": "other"}, "Use format"),
+        ({"kind": "other"}, "Set kind"),
+        ({"release": ""}, "use null"),
+        ({"sources": [{"name": "x", "role": "bad"}]}, "Choose a documented"),
+        ({"sources": [{"name": "x", "role": "other", "sha256": "x"}]}, "Supply the source"),
+    ],
+)
+def test_run_fields(fields, hint):
+    """Run metadata must describe a v1 run and explain partial coverage."""
+    with pytest.raises(ValueError, match=hint):
+        replace(A, **fields)
+
+
+def test_bad_tolerance_and_columns(tmp_path):
+    """Tolerances must be usable and no answer columns may be silently lost."""
+    with pytest.raises(ValueError, match="Supply finite nonnegative"):
+        compare((A, rows([1])), (B, rows([1])), tolerance=-1)
+    with pytest.raises(ValueError, match="Supply exactly"):
+        write_run(tmp_path, A, rows([1]).assign(extra=0))
