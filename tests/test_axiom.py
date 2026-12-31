@@ -247,6 +247,17 @@ def test_engine_the_reader_does_not_know(tmp_path):
         read_axiom_report(report(tmp_path, engines=["axiom", "policyengine", "gamma"]))
 
 
+def test_listed_law_year(tmp_path):
+    """An engine listed with a law year needs answers for that year."""
+    case = {"case_id": "bed", "concept": "seeds", "axiom": 1, "taxsim_2037": 2}
+    for engines in (["axiom", "taxsim_2037"], ["axiom", "taxsim"]):
+        path = report(tmp_path, case, engines=engines)
+        assert len(read_axiom_report(path, entity_type="person")[0]) == 2
+    path = report(tmp_path, case, engines=["axiom", "taxsim_2037", "taxsim_2024"])
+    with pytest.raises(IncompleteReport, match="no readable answers of .*taxsim_2024"):
+        read_axiom_report(path, entity_type="person")
+
+
 def test_unit_names(tmp_path):
     """SPMUnit and TaxUnit are the units spm_unit and tax_unit."""
     for name, unit in {"SPMUnit": "spm_unit", "TaxUnit": "tax_unit", "Person": "person"}.items():
