@@ -6,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 
 # Folders, drives and hosts that place a path on somebody's machine, wherever they stand.
 LOCAL = re.compile(
-    r"/(?:Users|home|root|private|var|tmp|Volumes|mnt|opt)/|(?<![A-Za-z])[A-Za-z]:[\\/](?!/)"
+    r"[\\/](?:Users|home|root|private|var|tmp|Volumes|mnt|opt)[\\/]|(?<![A-Za-z])[A-Za-z]:[\\/](?!/)"
     r"|\\\\\w|~(?:[A-Za-z][\w.-]*)?[\\/]|file:/",
     re.IGNORECASE,
 )

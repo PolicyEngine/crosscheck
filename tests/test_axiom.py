@@ -182,6 +182,9 @@ def test_year_of_a_case(tmp_path):
         ("tax_year", "2044-45"),
         ("fiscal_year", "2042-43"),
         ("period", "2042-07"),
+        ("period", 2044),
+        ("period", "2041-07-01"),
+        ("period", "FY2041"),
     ):
         with pytest.raises(ValueError, match=f"another {field}"):
             read_axiom_report(report(tmp_path, CASE | {field: other}))
@@ -192,6 +195,13 @@ def test_year_of_a_case(tmp_path):
     assert read_axiom_report(path, period="2041")
     (_, frame), *_ = read_axiom_report(report(tmp_path, CASE | {"period": "2041-07"}))[0]
     assert frame.period.item() == "2041-07"
+    path = report(tmp_path, CASE | {"period": "2041-07"}, validation_year=None)
+    with pytest.raises(ValueError, match="another period"):
+        read_axiom_report(path, period="2041-04")
+    assert read_axiom_report(path, period="2041-07")
+    case = PAIR | {"period": "2041-07", "matches": [], "right_errors": []}
+    verdicts = read_axiom_report(report(tmp_path, case), entity_type="person")[1]
+    assert list(verdicts.period) == ["2041-07"]
 
 
 def test_mismatches_without_a_count(tmp_path):

@@ -385,6 +385,7 @@ def test_ordinary_text_is_no_path():
         "</home/robin>",
         "~robin/x",
         r"\\host\x",
+        r"\Users\robin\x",
         "sqlite:////tmp/a",
     ):
         with pytest.raises(ValueError, match="Take local paths out"):
@@ -476,18 +477,25 @@ def test_listed_file_of_no_run(tmp_path):
     """A file that belongs to no run doesn't pass, even when the manifest lists it."""
     create_store(tmp_path, public=True)
     write_run(tmp_path, A, rows([1]))
-    extra, manifest = tmp_path / "runs/alpha/extra.json", tmp_path / "manifest.json"
-    extra.write_text("{}")
-    data = json.loads(manifest.read_text())
-    data["files"]["runs/alpha/extra.json"] = _entry(extra)
-    manifest.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="belong to no run"):
-        check_store(tmp_path)
+    manifest = tmp_path / "manifest.json"
+    before = manifest.read_text()
+    for name in ("runs/alpha/extra.json", "notes.json"):
+        extra = tmp_path / name
+        extra.write_text("{}")
+        data = json.loads(before)
+        data["files"][name] = _entry(extra)
+        manifest.write_text(json.dumps(data))
+        with pytest.raises(ValueError, match="belong to no run"):
+            check_store(tmp_path)
+        extra.unlink()
 
 
 def test_repeated_question_key(tmp_path):
     """YAML would keep the last of two equal keys and lose the first one's scope."""
     path = tmp_path / "questions.yaml"
+    path.write_text("a: &a {unit: count}\nb: &b {<<: *a, unit: rate}\nc: {<<: *b, unit: count}\n")
+    with pytest.raises(ValueError, match="c: supply what"):
+        check_questions(path)
     path.write_text("a: &a {unit: count}\nseed:\n  <<: *a\n  label: Seeds\n")
     with pytest.raises(ValueError, match="seed: supply what"):
         check_questions(path)

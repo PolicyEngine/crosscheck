@@ -142,12 +142,13 @@ def _case_period(case, period):
     for field in ("validation_year", "tax_year", "fiscal_year"):
         if case.get(field) is not None and str(case[field])[:4] != period[:4]:
             raise ValueError(f"Split the report by year: a case states another {field}")
-    own = case.get("period")
-    if isinstance(own, str) and valid_period(own):
-        if own[:4] != period[:4]:
-            raise ValueError("Split the report by year: a case states another period")
-        return own if len(own) > len(period) else period
-    return period
+    if case.get("period") is None:
+        return period
+    own = str(case["period"])
+    exact = {text for text in (own, period) if len(text) > 4}
+    if not valid_period(own) or own[:4] != period[:4] or len(exact) > 1:
+        raise ValueError(f"Split the report by period: a case states another period, {own}")
+    return exact.pop() if exact else period
 
 
 def _check_whole(report, cases, count):
@@ -211,7 +212,7 @@ def read_axiom_report(path, *, case_set, publishable, entity_type=None, period=N
                 answer = _value(values[engine], case.get(f"{side}_errors"), why)
                 records[engine].append((cid, unit, cid, q, when, "1", *answer, None, None))
             if match is not None:
-                verdicts.append((cid, q, a, b, match, *_tolerance(report, q, info)))
+                verdicts.append((cid, q, when, a, b, match, *_tolerance(report, q, info)))
         _require(seen, "case has no comparison values")
     _check_whole(report, cases, count)
     engines = report.get("engines")
@@ -219,7 +220,7 @@ def read_axiom_report(path, *, case_set, publishable, entity_type=None, period=N
         engines = dict.fromkeys(map(str, engines))
     if isinstance(engines, dict) and "left" not in engines:
         read = {re.sub(r"_\d{4}$", "", engine) for engine in records}
-        extra = engines.keys() - read - {"versions"}
+        extra = {re.sub(r"_\d{4}$", "", engine) for engine in engines} - read - {"versions"}
         _require(not extra, f"no readable answers of {sorted(extra)}")
     origin = source(path)
     runs = []
@@ -235,5 +236,5 @@ def read_axiom_report(path, *, case_set, publishable, entity_type=None, period=N
             **_metadata(report, engine),
         )
         runs.append((run, answers(pd.DataFrame(rows, columns=COLUMNS))))
-    columns = ["case_id", "question", "left", "right", "match", "tolerance", "relative"]
+    columns = ["case_id", "question", "period", "left", "right", "match", "tolerance", "relative"]
     return runs, pd.DataFrame(verdicts, columns=columns)

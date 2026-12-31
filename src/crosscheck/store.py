@@ -118,7 +118,7 @@ def check_store(store):
     files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     if changed := files ^ (set(manifest) | {"manifest.json"}):
         raise ValueError(f"Restore missing or remove unknown files: {sorted(changed)}")
-    runs = {name.split("/")[1] for name in manifest}
+    runs = {name.split("/")[1] for name in manifest if name.startswith("runs/")}
     known = {f"runs/{run_id}/{file}" for run_id in runs for file in ("run.json", "answers.parquet")}
     if extra := manifest.keys() - known:
         raise ValueError(f"Remove files that belong to no run: {sorted(extra)}")

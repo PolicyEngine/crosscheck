@@ -16,12 +16,12 @@ def _text(value):
 class _Loader(yaml.SafeLoader):
     """YAML keeps the last of two equal keys, which would lose a scope without a word."""
 
-    def construct_mapping(self, node, deep=False):
-        own = [key for key, _ in node.value if key.tag != "tag:yaml.org,2002:merge"]
-        keys = [self.construct_object(key, deep=True) for key in own]
-        if repeated := {str(key) for key in keys if keys.count(key) > 1}:
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        keys = [str(key.value) for key, _ in node.value if key.tag != "tag:yaml.org,2002:merge"]
+        if repeated := {key for key in keys if keys.count(key) > 1}:
             raise ValueError(f"Write {sorted(repeated)} once{node.start_mark}")
-        return super().construct_mapping(node, deep)
+        return node
 
 
 def check_questions(path):

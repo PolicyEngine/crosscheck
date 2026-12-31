@@ -6,7 +6,7 @@ Each comparison tool keeps running its own models and exports its answers as row
 
 Store each engine's answers once. Choose any two runs and a tolerance when you want to compare them. Adding another engine takes one more run.
 
-**A run holds one answer per household, under the household's id. A run over licensed survey data never goes into a public store, not even with changed ids.** Each run says whether it's publishable, each store says whether it's public, and a public store refuses a run that isn't publishable. Neither has a default.
+**A run holds one answer per household, under the household's id. A run over licensed survey data never goes into a public store, not even with changed ids.** Each run says whether it's publishable, each store says whether it's public, and a public store refuses a run that isn't publishable. Neither has a default. A run record refuses text that holds a path on somebody's machine, but no pattern finds every path, so read a record before you publish it.
 
 ## The format
 
