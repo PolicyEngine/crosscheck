@@ -1,6 +1,8 @@
 import re
 from datetime import date
 
+import pandas as pd
+
 KEY = ["case_id", "entity_type", "entity_id", "question", "period", "attempt"]
 COLUMNS = KEY + ["status", "value", "reason", "source_status", "raw"]
 STATUSES = ["answered", "no_answer", "not_covered", "unreadable", "error"]
@@ -19,11 +21,20 @@ def valid_period(value):
     return False
 
 
+def _has_decimals(ids):
+    if ids.dtype == object:
+        return ids.dropna().map(lambda v: isinstance(v, float)).any()
+    return pd.api.types.is_float_dtype(ids)
+
+
 def answers(frame):
     """Validate keys and normalize nullable columns for comparison and storage."""
     if set(frame) != set(COLUMNS) or len(frame.columns) != len(COLUMNS):
         raise ValueError(f"Supply exactly these answer columns: {COLUMNS}")
     out = frame[COLUMNS].reset_index(drop=True)
+    for col in ("case_id", "entity_id"):
+        if _has_decimals(out[col]):
+            raise ValueError(f"Turn {col} into whole numbers or text: 7.0 and 7 are different ids")
     for col in COLUMNS:
         if col != "value":
             out[col] = out[col].astype("string[pyarrow]")

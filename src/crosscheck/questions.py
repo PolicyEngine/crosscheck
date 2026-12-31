@@ -13,8 +13,18 @@ def _text(value):
     return isinstance(value, str) and value.strip()
 
 
+class _Loader(yaml.SafeLoader):
+    """YAML keeps the last of two equal keys, which would lose a scope without a word."""
+
+    def construct_mapping(self, node, deep=False):
+        keys = [self.construct_object(key, deep=True) for key, _ in node.value]
+        if repeated := {str(key) for key in keys if keys.count(key) > 1}:
+            raise ValueError(f"Write {sorted(repeated)} once{node.start_mark}")
+        return super().construct_mapping(node, deep)
+
+
 def check_questions(path):
-    data = yaml.safe_load(Path(path).read_text(encoding="utf8"))
+    data = yaml.load(Path(path).read_text(encoding="utf8"), Loader=_Loader)
     if not isinstance(data, dict) or not data:
         raise ValueError("Supply a YAML mapping from question names to definitions")
     errors = []

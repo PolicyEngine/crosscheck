@@ -5,9 +5,6 @@ from .answers import answers
 
 def from_wide(frame, *, case_id, entity_type, entity_id, period, questions, missing):
     """Pass column names for both ids and constants for entity_type and period."""
-    for name in (case_id, entity_id):
-        if pd.api.types.is_float_dtype(frame[name]):
-            raise ValueError(f"Turn {name} into whole numbers or text: 7.0 and 7 are different ids")
     blocks = []
     for col, question in questions.items():
         block = pd.DataFrame(

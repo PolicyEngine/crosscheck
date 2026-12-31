@@ -2,9 +2,10 @@ import gzip
 import json
 
 import pandas as pd
+import pytest
 
 from crosscheck import compare
-from crosscheck.readers.policybench import read_policybench
+from crosscheck.readers.policybench import _row, read_policybench
 
 
 def test_policybench(tmp_path):
@@ -40,7 +41,7 @@ def test_policybench(tmp_path):
         ]
     }
     (tmp_path / "reference_readings.json").write_text(json.dumps(data))
-    a, b, ruling = read_policybench(tmp_path, publishable=True, country="xx", period="2041")
+    a, b, ruling = read_policybench(tmp_path, case_set="hedges", publishable=True, period="2041")
     assert [run.kind for run, _ in (a, b, ruling)] == ["ai_model", "ai_model", "ruling"]
     assert a[1].raw.fillna("none").tolist() == ["03.00", "NaN", "none", "mud"]
     assert list(a[1].status) == ["answered", "unreadable", "no_answer", "unreadable"]
@@ -58,3 +59,32 @@ def test_policybench(tmp_path):
     assert pd.isna(a[1].value.iloc[1])
     result = compare(a, ruling, tolerance=0, pick_right={"a": "0", "c": "0-1-0"})
     assert (result.rows.outcome == "within").sum() == 1
+
+
+@pytest.mark.parametrize(
+    "households",
+    [
+        [{"scenario_id": "a", "outputs": ["soil"], "rows": []}],
+        [{"scenario_id": "a", "outputs": ["soil"], "rows": [{"readings": [0], "values": [1]}]}] * 2,
+    ],
+)
+def test_lost_rulings(tmp_path, households):
+    """A household without accepted answers, or listed twice, would lose some of them."""
+    with gzip.open(tmp_path / "predictions.csv.gz", "wt") as stream:
+        stream.write("model,scenario_id,variable,prediction,error\n")
+    (tmp_path / "reference_outputs.csv").write_text("scenario_id,variable,value\na,soil,7\n")
+    (tmp_path / "reference_readings.json").write_text(json.dumps({"households": households}))
+    with pytest.raises(ValueError, match="List each household once"):
+        read_policybench(tmp_path, case_set="hedges", publishable=True, period="2041")
+
+
+def test_words_and_numbers():
+    """head_start is a programme, and 1_000 is no more a number than 1,000."""
+    assert _row("a", "head_start", "2041", "1", "1", "")[1:4] == ("household", "a", "head_start")
+    assert _row("a", "head_head_start", "2041", "1", "1", "")[1:4] == (
+        "person",
+        "head",
+        "person_head_start",
+    )
+    assert _row("a", "soil", "2041", "1", "1_000", "")[6] == "unreadable"
+    assert _row("a", "soil", "2041", "1", "")[8] == "the file holds no value"

@@ -7,7 +7,19 @@ from pathlib import Path
 import pandas as pd
 
 from ..answers import COLUMNS, answers
-from ..run import Run, source
+from ..run import LOCAL, Run, source
+
+# The only fields of a report's provenance that enter a run record.
+AXIOM = ("axiom_rules_engine", "axiom_rules_engine_version", "axiom_rules_engine_sha")
+OTHERS = (
+    "policyengine",
+    "policyengine_us",
+    "policyengine_uk",
+    "policyengine_core",
+    "policyengine_package",
+    "euromod_release",
+)
+RELEASE = ("policyengine_us", "policyengine_uk", "euromod_release")
 
 
 class IncompleteReport(ValueError):
@@ -27,7 +39,7 @@ def _columns(case):
     _require("axiom" in names and len(names) >= 2, "missing engine values")
     for name in names:
         if name != "axiom":
-            verdict = case.get(f"axiom_vs_{name}", case if len(names) == 2 else {})
+            verdict = case.get(f"axiom_vs_{name}") or (case if len(names) == 2 else {})
             yield "axiom", name, case["concept"], case, verdict.get("match"), verdict
 
 
@@ -46,51 +58,69 @@ def _pairs(case):
             yield a, b, item["concept"], values, key == "matches", item
 
 
-def _value(value, error):
+def _text(errors):
+    """An engine's own words, cut off where a path on somebody's machine begins."""
+    parts = errors if isinstance(errors, list) else [errors]
+    text = "; ".join(str(part) for part in parts)
+    local = LOCAL.search(text)
+    return text[: local.start()] + "[path removed]" if local else text
+
+
+def _undetermined(entry, side):
+    """Why one side of an entry has no value, where the report says so."""
+    record = entry.get("undetermined")
+    while isinstance(record, dict):
+        if record.get("side") == side:
+            return _text(list((record.get("outputs") or {}).values())) or None
+        record = record.get("other_side")
+    return None
+
+
+def _value(value, error, why):
     if value is not None and not isinstance(value, (int, float)):
         raise ValueError("Supply a number, boolean or null for each engine value")
     if value is not None and not math.isfinite(value):
         raise ValueError("Supply only finite engine values")
     if error:
-        return "error", None, str(error)
+        return "error", None, _text(error)
     if value is None:
-        return "no_answer", None, "the report holds no value"
+        return "no_answer", None, why or "the report holds no value"
     return "answered", float(value), None
 
 
-def _stated(value):
-    """A version, commit, data name or date. Anything that could be a path is dropped."""
-    text = "" if value is None else str(value)
-    return text if re.fullmatch(r"[\w.+:=-]+", text) else None
+def _stated(fields, names):
+    """The named fields that hold a plain version, commit or package pin."""
+    found = {name: str(fields[name]) for name in names if fields.get(name) is not None}
+    return {name: text for name, text in found.items() if re.fullmatch(r"[\w.+=-]+", text)}
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
 
 
 def _metadata(report, engine):
-    """What the report says about one engine. Only named fields are read."""
-    provenance = report.get("provenance") or {}
-    oracle = provenance.get("oracle") or {}
-    stated = {}
-    if isinstance(report.get("engines"), dict):
-        stated |= report["engines"].get("versions") or {}
-    stated |= {k: v for k, v in provenance.items() if k.startswith("policyengine")}
+    """What the report says about one engine."""
+    provenance = _dict(report.get("provenance"))
+    versions = _dict(_dict(report.get("engines")).get("versions"))
     if engine == "axiom":
-        own = provenance.get("engine") or {}
-        stated["axiom_rules_engine"] = own.get("axiom_rules_engine_version") or stated.get(
-            "axiom_rules_engine"
-        )
-        stated["axiom_rules_engine_commit"] = own.get("axiom_rules_engine_sha")
-        release = stated["axiom_rules_engine"]
-        packages = {k: v for k, v in stated.items() if k.startswith("axiom")}
+        packages = _stated(versions, AXIOM) | _stated(_dict(provenance.get("engine")), AXIOM)
         for item in provenance.get("rulespecs") or []:
-            packages[str(item.get("repo")).split("/")[-1]] = item.get("sha")
+            name = str(item.get("repo")).split("/")[-1]
+            commit = _stated(item, ["sha"]).get("sha")
+            if commit and re.fullmatch(r"rulespec-[a-z-]+", name):
+                packages[name] = commit
+        release = packages.get("axiom_rules_engine_version", packages.get("axiom_rules_engine"))
     else:
+        oracle = _dict(provenance.get("oracle"))
+        stated = _stated(versions, OTHERS) | _stated(provenance, OTHERS)
         if oracle.get("name") == engine:
-            stated |= {k: v for k, v in oracle.items() if k != "name"}
-        packages = {k: v for k, v in stated.items() if k.startswith(engine)}
-        named = [packages.get(f"{engine}_{part}") for part in ("us", "uk", "release")]
-        release = next((v for v in named if v), None)
-    packages = {k: _stated(v) for k, v in packages.items() if _stated(k) and _stated(v)}
-    made = _stated(provenance.get("generated_at") or provenance.get("generated"))
-    return {"release": _stated(release), "packages": packages, "made_on": made}
+            stated |= _stated(oracle, OTHERS)
+        packages = {name: text for name, text in stated.items() if name.startswith(engine)}
+        releases = [packages[name] for name in RELEASE if name in packages]
+        release = releases[0] if len(releases) == 1 else None
+    made = str(provenance.get("generated_at") or provenance.get("generated"))
+    made = made if re.fullmatch(r"\d{4}-\d\d-\d\d([T ][\d:.]+(Z|[+-][\d:]+)?)?", made) else None
+    return {"release": release, "packages": packages, "made_on": made}
 
 
 def _tolerance(report, question, entry):
@@ -102,19 +132,30 @@ def _tolerance(report, question, entry):
         "tolerance": whole.get("absolute"),
         "relative_tolerance": whole.get("relative", report.get("relative_tolerance")),
     }
-    concepts = [c for c in report.get("concepts") or [] if c.get("id") == question]
+    concepts = [c for c in map(_dict, report.get("concepts") or []) if c.get("id") == question]
     for place in (entry, *concepts, whole):
         if place.get("tolerance") is not None:
             return place["tolerance"], place.get("relative_tolerance") or 0
     return None, 0
 
 
-def read_axiom_report(path, *, publishable, entity_type=None, period=None):
-    """Return (runs, verdicts). Verdicts carry row-aligned tolerances in attrs."""
+def _check_whole(report, cases, count):
+    """Refuse a report that can't show it holds every answer."""
+    stated = _dict(report.get("summary")).get("comparison_count")
+    shortened = any("left_engine" in case and "matches" not in case for case in cases)
+    _require(stated is not None or not shortened, "no matches and no comparison_count to check")
+    _require(stated is None or stated == count, "comparison_count differs")
+
+
+def read_axiom_report(path, *, case_set, publishable, entity_type=None, period=None):
+    """Return the runs, and a table of the verdicts and tolerances that the report states.
+
+    Name the households in case_set: a suite keeps its name when its households change.
+    """
     report = json.loads(Path(path).read_bytes())
     _require(isinstance(report, dict), "missing report object")
     cases = report.get("cases")
-    _require(isinstance(cases, list), "missing cases")
+    _require(isinstance(cases, list) and cases, "missing cases")
     _require(len(cases) == report.get("case_count"), "case_count differs or is absent")
     _require(not report.get("dashboard_truncation"), "dashboard_truncation says it was shortened")
     year = report.get("validation_year")
@@ -124,7 +165,7 @@ def read_axiom_report(path, *, publishable, entity_type=None, period=None):
         raise ValueError("Use a period equal to validation_year")
     period = str(year if year is not None else period)
     records = defaultdict(list)
-    verdicts, limits = [], []
+    verdicts = []
     laws = {}
     count = 0
     for case in cases:
@@ -134,11 +175,13 @@ def read_axiom_report(path, *, publishable, entity_type=None, period=None):
             _require(case.get("right_engine"), "missing right_engine")
         else:
             _require(case.get("concept"), "missing concept")
+        if case.get("validation_year", year) != year:
+            raise ValueError("Split the report by year: a case states another validation_year")
         cid = str(case["case_id"])
         unit = entity_type or (case.get("metadata") or {}).get("axiom_entity")
         if not unit:
             raise ValueError("Supply entity_type when metadata.axiom_entity is absent")
-        unit = re.sub(r"(?<=[a-z])(?=[A-Z])|[\s-]+", "_", unit).lower()
+        unit = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[\s-]+", "_", unit).lower()
         seen = set()
         for a, b, q, values, match, info in _pairs(case):
             count += 1
@@ -150,14 +193,18 @@ def read_axiom_report(path, *, publishable, entity_type=None, period=None):
                 if "left_engine" not in case and engine.startswith("taxsim_"):
                     law = engine.split("_")[1]
                 laws[engine] = law
-                answer = _value(values[engine], case.get(f"{side}_errors"))
+                why = _undetermined(info, side)
+                answer = _value(values[engine], case.get(f"{side}_errors"), why)
                 records[engine].append((cid, unit, cid, q, period, "1", *answer, None, None))
             if match is not None:
-                verdicts.append((cid, q, a, b, match))
-                limits.append(_tolerance(report, q, info))
+                verdicts.append((cid, q, a, b, match, *_tolerance(report, q, info)))
         _require(seen, "case has no comparison values")
-    summary = report.get("summary") or {}
-    _require(count == summary.get("comparison_count", count), "comparison_count differs")
+    _check_whole(report, cases, count)
+    engines = report.get("engines")
+    if isinstance(engines, dict) and "left" not in engines:
+        read = {re.sub(r"_\d{4}$", "", engine) for engine in records}
+        extra = engines.keys() - read - {"versions"}
+        _require(not extra, f"no readable answers of {sorted(extra)}")
     origin = source(path)
     runs = []
     for i, (engine, rows) in enumerate(records.items()):
@@ -165,13 +212,12 @@ def read_axiom_report(path, *, publishable, entity_type=None, period=None):
             f"axiom-{origin['sha256'][:16]}-{i}",
             engine,
             "rules_engine",
-            report.get("suite") or origin["sha256"],
+            case_set,
             publishable,
             law=laws[engine],
             sources=[origin],
             **_metadata(report, engine),
         )
         runs.append((run, answers(pd.DataFrame(rows, columns=COLUMNS))))
-    table = pd.DataFrame(verdicts, columns=["case_id", "question", "left", "right", "match"])
-    table.attrs["tolerances"] = limits
-    return runs, table
+    columns = ["case_id", "question", "left", "right", "match", "tolerance", "relative"]
+    return runs, pd.DataFrame(verdicts, columns=columns)

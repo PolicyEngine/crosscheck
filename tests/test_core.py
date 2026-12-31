@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,8 +24,10 @@ from crosscheck import (
     write_run,
 )
 from crosscheck.compare import OUTCOMES
+from crosscheck.store import _entry
 
 A = Run("alpha", "alpha", "published", "garden", True)
+SOURCE = {"name": "x.csv", "role": "other", "sha256": "0" * 64, "bytes": 1}
 B = Run("beta", "beta", "rules_engine", "garden", True)
 
 
@@ -158,11 +161,13 @@ def test_comparability():
         compare(a, b)
 
 
-@pytest.mark.parametrize("name", ["/a", "~", "~/x", "C:abc", r"C:\a", r"..\a", "a/../b", r"\\a\b"])
+@pytest.mark.parametrize(
+    "name", ["/a", "~", "~/x", "C:abc", r"C:\a", r"..\a", "a/../b", r"\\a\b", "file:///a", ""]
+)
 def test_paths(name):
     """Published sources must stay relative on Unix and Windows."""
     with pytest.raises(ValueError, match="Use a relative"):
-        replace(A, sources=[{"name": name}])
+        replace(A, sources=[SOURCE | {"name": name}])
 
 
 @pytest.mark.parametrize("name", ["", ".a", "A", "a/b", "a" * 121, "nul", "a."])
@@ -251,8 +256,11 @@ def test_questions(tmp_path):
         ({"format": "other"}, "Use format"),
         ({"kind": "other"}, "Set kind"),
         ({"release": ""}, "use null"),
-        ({"sources": [{"name": "x", "role": "bad"}]}, "Choose a documented"),
-        ({"sources": [{"name": "x", "role": "other", "sha256": "x"}]}, "Supply the source"),
+        ({"sources": [SOURCE | {"role": "bad"}]}, "Choose a documented"),
+        ({"sources": [SOURCE | {"path": "/x"}]}, "exactly name, role"),
+        ({"sources": [SOURCE | {"sha256": "x"}]}, "Supply the source"),
+        ({"note": "see /Users/robin/x"}, "Take local paths out"),
+        ({"settings": {"map": ["C:/robin"]}}, "Take local paths out"),
     ],
 )
 def test_run_fields(fields, hint):
@@ -279,7 +287,7 @@ def test_metadata_types():
     with pytest.raises(ValueError, match="Explain partial"):
         replace(A, rows="partial", rows_note=" ")
     result = compare((A, rows([1])), (B, rows([1])), tolerance=0)
-    with pytest.raises(ValueError, match="Provide finite numeric"):
+    with pytest.raises(ValueError, match="Provide finite nonnegative"):
         tally(result, weights={"0": float("nan")})
 
 
@@ -314,7 +322,7 @@ def test_publishing(tmp_path):
     check_store(private)
     path = private / "manifest.json"
     path.write_text(path.read_text().replace('"public": false', '"public": true'))
-    with pytest.raises(ValueError, match="Take runs/alpha/run.json out"):
+    with pytest.raises(ValueError, match="Take runs/alpha out"):
         check_store(private)
     with pytest.raises(ValueError, match="new or empty folder"):
         create_store(private, public=False)
@@ -342,11 +350,95 @@ def test_attempt_names_do_not_split_a_pair():
 
 def test_float_ids():
     """An id that pandas turned into 7.0 would never meet the same id written 7."""
-    with pytest.raises(ValueError, match="Turn id into whole numbers"):
+    with pytest.raises(ValueError, match="Turn case_id into whole numbers"):
         wide(pd.DataFrame({"id": [7.0], "unit": "u", "x": [1]}))
+    mixed = rows([1, 2]).assign(case_id=pd.Series([7.0, "b"], dtype=object))
+    with pytest.raises(ValueError, match="Turn case_id into whole numbers"):
+        compare((A, mixed), (B, mixed), tolerance=0)
 
 
 def test_law_is_text():
     """2041 and "2041" are one law, so only the text is accepted."""
-    with pytest.raises(TypeError, match="Give law as text"):
-        replace(A, law=2041)
+    for field in ("law", "release", "build_date"):
+        with pytest.raises(TypeError, match=f"Give {field} as text"):
+            replace(A, **{field: 2041})
+
+
+def test_picks_touch_only_repeated_answers():
+    """A pick settles the answers with several attempts and leaves every other answer alone."""
+
+    def left(attempts):
+        parts = [rows([v]).assign(question=q, attempt=t) for q, t, v in attempts]
+        return A, pd.concat(parts)
+
+    right = B, pd.concat([rows([6]).assign(question="q1"), rows([7]).assign(question="q2")])
+    several = left([("q1", "1", 5), ("q1", "2", 6), ("q2", "1", 7), ("q3", "1", 9)])
+    result = compare(several, right, tolerance=0, pick_left={"0": "2"}).rows
+    assert dict(zip(result.question, result.outcome)) == {
+        "q1": "within",
+        "q2": "within",
+        "q3": "left_only",
+    }
+    several = left([("q1", "1", 5), ("q1", "2", 6), ("q2", "1", 7), ("q2", "3", 8)])
+    with pytest.raises(ValueError, match="every repeated answer"):
+        compare(several, right, tolerance=0, pick_left={"0": "2"})
+
+
+def test_weights():
+    """A pandas Series works as weights, and a negative weight can't bend a share."""
+    result = compare((A, rows([1, 2])), (B, rows([1, 3])), tolerance=0)
+    counts = tally(result, weights=pd.Series({0: 3.0, 1: 1.0}))
+    assert share(counts, unanswered="left_out").weight_share.item() == 0.75
+    with pytest.raises(ValueError, match="nonnegative weights"):
+        tally(result, weights={"0": 2, "1": -1})
+
+
+def test_settings_survive_storage(tmp_path):
+    """A run equals its stored copy, and True and 1 are two settings."""
+    create_store(tmp_path, public=True)
+    run = replace(A, settings={"pair": (1, 2), "on": True})
+    write_run(tmp_path, run, rows([1]))
+    assert read_run(tmp_path, A.id)[0] == run
+    other = replace(B, settings={"pair": [1, 2], "on": 1})
+    result = compare((run, rows([1])), (other, rows([1])), tolerance=0)
+    assert "settings" in result.differences
+
+
+def test_same_answers_in_other_bytes(tmp_path):
+    """A run written by another library version is the same run."""
+    create_store(tmp_path, public=True)
+    write_run(tmp_path, A, rows([1]))
+    path, manifest = tmp_path / "runs/alpha/answers.parquet", tmp_path / "manifest.json"
+    pd.read_parquet(path).to_parquet(path, compression="gzip", index=False)
+    data = json.loads(manifest.read_text())
+    data["files"]["runs/alpha/answers.parquet"] = _entry(path)
+    manifest.write_text(json.dumps(data))
+    write_run(tmp_path, A, rows([1]))
+    with pytest.raises(ValueError, match="Choose a new run id"):
+        write_run(tmp_path, A, rows([2]))
+
+
+def test_store_with_half_a_run(tmp_path):
+    """A run without its answers, or in another run's folder, never passes the check."""
+    create_store(tmp_path, public=True)
+    write_run(tmp_path, A, rows([1]))
+    manifest = tmp_path / "manifest.json"
+    whole = json.loads(manifest.read_text())
+    (tmp_path / "runs/alpha").rename(tmp_path / "runs/beta")
+    moved = {name.replace("alpha", "beta"): entry for name, entry in whole["files"].items()}
+    manifest.write_text(json.dumps(whole | {"files": moved}))
+    with pytest.raises(ValueError, match="Rename the folder"):
+        check_store(tmp_path)
+    (tmp_path / "runs/beta/answers.parquet").unlink()
+    del moved["runs/beta/answers.parquet"]
+    manifest.write_text(json.dumps(whole | {"files": moved}))
+    with pytest.raises(ValueError, match="Restore runs/beta/answers.parquet"):
+        check_store(tmp_path)
+
+
+def test_repeated_question_key(tmp_path):
+    """YAML would keep the last of two equal keys and lose the first one's scope."""
+    path = tmp_path / "questions.yaml"
+    path.write_text("seed:\n  unit: count\n  unit: rate\n")
+    with pytest.raises(ValueError, match="Write .*unit.* once"):
+        check_questions(path)

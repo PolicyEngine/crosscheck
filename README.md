@@ -70,6 +70,8 @@ Read the tool's table into a pandas DataFrame. Choose columns for the case and u
 
 Call `from_wide` once per engine and unit type. Give it a constant period and map each output column to a question name. For each empty cell supply a status and reason through a column mapping or a function of the column name and original row. Leave out records the source never mentioned. Combine blocks for the same run with `pd.concat` and return the run and its answers together.
 
+Give two runs the same `case_set` only when they hold the same households under the same ids. A new release that numbers its households from 1 again needs a new name, or `compare` would pair strangers.
+
 Use `read_axiom_report` for axiom-oracles reports and `read_policybench` for PolicyBench folders. See [the format](docs/format.md) for arguments and checks.
 
 ## What version 1 leaves out

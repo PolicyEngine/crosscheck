@@ -8,7 +8,7 @@ from crosscheck import compare
 from crosscheck.readers import axiom
 from crosscheck.readers.axiom import IncompleteReport
 
-read_axiom_report = partial(axiom.read_axiom_report, publishable=True)
+read_axiom_report = partial(axiom.read_axiom_report, case_set="hedges", publishable=True)
 
 CASE = {
     "case_id": "garden",
@@ -29,9 +29,16 @@ PAIR = {
 
 def report(tmp_path, case=CASE, **updates):
     path = tmp_path / "garden.json"
+    count = len(case.get("matches") or []) + len(case.get("mismatches", []))
     data = {"cases": [case], "case_count": 1, "validation_year": 2041, "tolerance": 0}
+    if "left_engine" in case:
+        data["summary"] = {"comparison_count": count}
     path.write_text(json.dumps(data | updates))
     return path
+
+
+def limits_of(table):
+    return list(zip(table.tolerance, table.relative))
 
 
 def test_columns(tmp_path):
@@ -45,10 +52,12 @@ def test_columns(tmp_path):
         "generated_at": "2041-04-03T05:06:07Z",
         "engine": {
             "axiom_rules_engine_sha": "abcdef1",
+            "axiom_built_by": "robin.smith",
             "axiom_rules_engine_version": "7.2",
             "binary": "/private/file",
         },
         "oracle": {"name": "policyengine", "policyengine_us": "8.1", "policyengine_core": "~/x"},
+        "policyengine_host": "robins-laptop.local",
         "rulespecs": [{"repo": "garden/rulespec-xx", "sha": "abcdef2", "path": "/private/rule"}],
     }
     path = report(tmp_path, case, provenance=provenance, summary={"comparison_count": 2})
@@ -57,8 +66,8 @@ def test_columns(tmp_path):
     assert runs[0][1].entity_type.item() == "tax_unit"
     assert [r.release for r, _ in runs] == ["7.2", "8.1", None]
     assert runs[0][0].packages == {
-        "axiom_rules_engine": "7.2",
-        "axiom_rules_engine_commit": "abcdef1",
+        "axiom_rules_engine_version": "7.2",
+        "axiom_rules_engine_sha": "abcdef1",
         "rulespec-xx": "abcdef2",
     }
     assert runs[1][0].packages == {"policyengine_us": "8.1"}
@@ -78,7 +87,7 @@ def test_optional_verdict(tmp_path):
     assert table.match.item()
     limits = {"absolute": 0.5, "relative": 0.1}
     _, table = read_axiom_report(report(tmp_path, CASE | {"match": True}, tolerance=limits))
-    assert table.attrs["tolerances"] == [(0.5, 0.1)]
+    assert limits_of(table) == [(0.5, 0.1)]
 
 
 def test_tolerance_of_a_concept(tmp_path):
@@ -88,10 +97,10 @@ def test_tolerance_of_a_concept(tmp_path):
     case = PAIR | {"matches": entries, "mismatches": []}
     path = report(tmp_path, case, concepts=concepts)
     _, table = read_axiom_report(path, entity_type="person")
-    assert table.attrs["tolerances"] == [(3, 0.2), (0, 0)]
+    assert limits_of(table) == [(3, 0.2), (0, 0)]
     path = report(tmp_path, case, concepts=concepts, tolerance=None)
     _, table = read_axiom_report(path, entity_type="person")
-    assert table.attrs["tolerances"] == [(3, 0.2), (None, 0)]
+    assert table.tolerance.isna().tolist() == [False, True]
 
 
 def test_pairs(tmp_path):
@@ -103,7 +112,7 @@ def test_pairs(tmp_path):
     assert runs[0][0].law is None
     assert runs[0][1].reason.iloc[1] == "the report holds no value"
     assert list(table.match) == [True, False]
-    assert table.attrs["tolerances"][0] == (0, 0.1)
+    assert limits_of(table)[0] == (0, 0.1)
     result = compare(*runs, tolerance=0, relative=0.1)
     assert list(result.rows.outcome) == ["right_only", "within"]
     path = report(tmp_path, PAIR | {"right_errors": "failed"})
@@ -122,6 +131,7 @@ def test_pairs(tmp_path):
         ({"cases": [CASE | {"axiom_vs_taxsim": {}}]}, "missing engine"),
         ({"cases": [PAIR | {"mismatches": [{"left": 1}]}]}, "missing left or right"),
         ({"cases": [PAIR | {"mismatches": []}]}, "no comparison values"),
+        ({"cases": [], "case_count": 0}, "missing cases"),
     ],
 )
 def test_incomplete(tmp_path, updates, hint):
@@ -153,3 +163,67 @@ def test_invalid_pairs(tmp_path):
     case = CASE | {"axiom": float("inf")}
     with pytest.raises(ValueError, match="Supply only finite"):
         read_axiom_report(report(tmp_path, case))
+
+
+def test_case_set_is_the_callers(tmp_path):
+    """A suite keeps its name when its households change, so it never names them."""
+    with pytest.raises(TypeError, match="case_set"):
+        axiom.read_axiom_report(report(tmp_path), publishable=True)
+    runs, _ = read_axiom_report(report(tmp_path, suite="weekly"))
+    assert {run.case_set for run, _ in runs} == {"hedges"}
+
+
+def test_year_of_a_case(tmp_path):
+    """One label can't cover answers for two years."""
+    cases = [CASE | {"validation_year": 2041}, CASE | {"case_id": "b", "validation_year": 2044}]
+    with pytest.raises(ValueError, match="Split the report by year"):
+        read_axiom_report(report(tmp_path, cases=cases, case_count=2))
+    cases[1]["validation_year"] = 2041
+    assert read_axiom_report(report(tmp_path, cases=cases, case_count=2))
+
+
+def test_mismatches_without_a_count(tmp_path):
+    """A report that lists only mismatches must state how many comparisons it made."""
+    path = report(tmp_path, PAIR, summary={"match_count": 9, "mismatch_count": 1})
+    with pytest.raises(IncompleteReport, match="no matches and no comparison_count"):
+        read_axiom_report(path, entity_type="person")
+
+
+def test_nothing_local_gets_through(tmp_path):
+    """No path, user or machine name of the person who made the report is stored."""
+    case = PAIR | {"left_errors": ["no file: /Users/robin smith/x", "late"]}
+    runs, _ = read_axiom_report(report(tmp_path, case, suite="/Users/robin/s"), entity_type="x")
+    assert runs[0][1].reason.item() == "no file: [path removed]"
+    assert "robin" not in str(runs)
+    for name in ("/Users/robin/alpha", "~/alpha", "C:/alpha"):
+        with pytest.raises(ValueError, match="Take local paths out"):
+            read_axiom_report(report(tmp_path, PAIR | {"left_engine": name}), entity_type="x")
+
+
+def test_reason_for_an_undetermined_value(tmp_path):
+    """A report's own reason for a missing value is kept, on the side it belongs to."""
+    why = {"side": "left", "outputs": {"fish": "the pond is frozen"}}
+    entry = PAIR["mismatches"][0] | {"undetermined": why}
+    runs, _ = read_axiom_report(report(tmp_path, PAIR | {"mismatches": [entry]}), entity_type="x")
+    assert runs[0][1].reason.item() == "the pond is frozen"
+
+
+def test_engine_the_reader_does_not_know(tmp_path):
+    """An engine that the report names and the reader can't read isn't dropped quietly."""
+    engines = {"axiom": "a", "policyengine": "b", "gamma": "c", "versions": {}}
+    with pytest.raises(IncompleteReport, match="no readable answers of .*gamma"):
+        read_axiom_report(report(tmp_path, CASE | {"gamma": 1}, engines=engines))
+
+
+def test_unit_names(tmp_path):
+    """SPMUnit and TaxUnit are the units spm_unit and tax_unit."""
+    for name, unit in {"SPMUnit": "spm_unit", "TaxUnit": "tax_unit", "Person": "person"}.items():
+        case = CASE | {"metadata": {"axiom_entity": name}}
+        assert read_axiom_report(report(tmp_path, case))[0][0][1].entity_type.item() == unit
+
+
+def test_two_releases_are_not_a_guess(tmp_path):
+    """The release stays unknown when a report states one for each of two countries."""
+    oracle = {"name": "policyengine", "policyengine_us": "8.1", "policyengine_uk": "3.2"}
+    runs, _ = read_axiom_report(report(tmp_path, provenance={"oracle": oracle}))
+    assert runs[1][0].release is None and len(runs[1][0].packages) == 2

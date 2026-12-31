@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
+# The start of a path on somebody's machine: /x, ~/x, C:\x, \\host or file:/x.
+LOCAL = re.compile(r"(?:^|(?<=[\s'\"=(,\[]))(?:~[^\s/\\]*[\\/]|[A-Za-z]:[\\/]|\\\\|/(?=\S))|file:/")
 ROLES = ("answers", "households", "engine", "input_map", "questions", "other")
 
 
@@ -12,6 +14,14 @@ def check_id(name):
         raise ValueError("Use a lowercase run id starting with a letter or digit, up to 120 chars")
     if name.endswith(".") or re.match(r"(con|prn|aux|nul|com\d|lpt\d)(\.|$)", name):
         raise ValueError("Choose a portable run id without a trailing dot or reserved device name")
+
+
+def _texts(value):
+    if isinstance(value, dict):
+        value = [*value.keys(), *value.values()]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in _texts(item)]
+    return [value] if isinstance(value, str) else []
 
 
 def source(path, role="answers"):
@@ -48,12 +58,23 @@ class Run:
             raise ValueError("Use format crosscheck.run.v1")
         if self.kind not in ("rules_engine", "published", "ai_model", "ruling"):
             raise ValueError("Set kind to rules_engine, published, ai_model or ruling")
+        texts = (
+            "release",
+            "build_date",
+            "law",
+            "view",
+            "input_map",
+            "rows_note",
+            "made_on",
+            "note",
+        )
+        for name in texts:
+            if getattr(self, name) is not None and not isinstance(getattr(self, name), str):
+                raise TypeError(f"Give {name} as text, such as '2041', or as null")
         if not self.engine or not self.case_set or "" in vars(self).values():
             raise ValueError("Supply engine and case_set and use null for unknown fields")
         if not isinstance(self.publishable, bool):
             raise TypeError("Set publishable to True or False: may these households be public?")
-        if self.law is not None and not isinstance(self.law, str):
-            raise TypeError("Give law as text such as '2041' or as null")
         if not isinstance(self.packages, dict) or not all(
             isinstance(s, str) and s.strip() for pair in self.packages.items() for s in pair
         ):
@@ -66,15 +87,20 @@ class Run:
             raise ValueError("Use null rows_note for all or explain partial rows in rows_note")
         if self.rows == "partial" and not self.rows_note.strip():
             raise ValueError("Explain partial coverage in rows_note")
-        json.dumps(self.settings, allow_nan=False)
+        # Keep what a stored copy would hold, so that a run equals itself after a round trip.
+        settings = json.loads(json.dumps(self.settings, allow_nan=False))
+        object.__setattr__(self, "settings", settings)
         for item in self.sources:
-            name = PureWindowsPath(item.get("name", ""))
-            unsafe = any(p.startswith("~") or p == ".." for p in name.parts)
+            if set(item) != {"name", "role", "sha256", "bytes"}:
+                raise ValueError("Give each source exactly name, role, sha256 and bytes")
+            name = PureWindowsPath(item["name"])
+            unsafe = ":" in item["name"] or any(p[0] == "~" or p == ".." for p in name.parts)
             if name.anchor or not name.parts or unsafe:
                 raise ValueError("Use a relative source name without a drive, ~ or ..")
-            if item.get("role") not in ROLES:
+            if item["role"] not in ROLES:
                 raise ValueError("Choose a documented source role such as answers")
-            size = item.get("bytes")
-            digest = item.get("sha256", "")
+            size, digest = item["bytes"], item["sha256"]
             if not re.fullmatch("[a-f0-9]{64}", digest) or not isinstance(size, int) or size < 0:
                 raise ValueError("Supply the source SHA256 and byte count")
+        if local := [text for text in _texts(list(vars(self).values())) if LOCAL.search(text)]:
+            raise ValueError(f"Take local paths out of the run record: {local}")

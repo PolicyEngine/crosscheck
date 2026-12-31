@@ -12,7 +12,8 @@ import pandas as pd
 from ..answers import COLUMNS, KEY, answers
 from ..run import Run, source
 
-PERSON = re.compile(r"(head|spouse|child\d+|dependent\d+)_(.+)")
+# "head_start" is a programme, not the head's answer to "start".
+PERSON = re.compile(r"(head(?!_start)|spouse|child\d+|dependent\d+)_(.+)")
 
 
 def _row(case, variable, period, attempt, raw, error=None):
@@ -22,11 +23,12 @@ def _row(case, variable, period, attempt, raw, error=None):
         entity, unit, question = "household", case, variable
     status, reason, value = "answered", None, None
     if raw is None or raw == "":
-        status, reason = "no_answer", error or "the model gave no answer"
+        empty = "the file holds no value" if error is None else "the model gave no answer"
+        status, reason = "no_answer", error or empty
     else:
         try:
             value = float(raw)
-            if not math.isfinite(value):
+            if not math.isfinite(value) or "_" in str(raw):
                 raise ValueError
         except (TypeError, ValueError, OverflowError):
             status, reason, value = "unreadable", "expected a finite number", None
@@ -48,7 +50,10 @@ def _predictions(path, period):
 
 
 def _reference(outputs, readings, period):
-    households = {str(h["scenario_id"]): h for h in json.loads(readings.read_bytes())["households"]}
+    listed = json.loads(readings.read_bytes())["households"]
+    households = {str(h["scenario_id"]): h for h in listed}
+    if len(households) != len(listed) or not all(h["rows"] for h in listed):
+        raise ValueError("List each household once in reference_readings.json, with its rows")
     with outputs.open(encoding="utf-8-sig", newline="") as stream:
         for item in csv.DictReader(stream):
             cid, variable = item["scenario_id"], item["variable"]
@@ -92,8 +97,11 @@ def _frames(records):
         yield model, frame
 
 
-def read_policybench(folder, *, publishable, country, period):
-    """Read model predictions and expand accepted readings into separate attempts."""
+def read_policybench(folder, *, case_set, publishable, period):
+    """Read model predictions and expand accepted readings into separate attempts.
+
+    Name the households in case_set: two releases number theirs alike and hold different ones.
+    """
     folder = Path(folder)
     predictions = folder / "predictions.csv.gz"
     outputs = folder / "reference_outputs.csv"
@@ -106,8 +114,8 @@ def read_policybench(folder, *, publishable, country, period):
         ("ruling", reference, [source(outputs), source(readings)]),
     ):
         for engine, frame in _frames(records):
-            key = json.dumps([country, period, kind, engine, sources]).encode()
+            key = json.dumps([case_set, period, kind, engine, sources]).encode()
             run_id = "policybench-" + hashlib.sha256(key).hexdigest()[:24]
-            run = Run(run_id, engine, kind, f"policybench-{country}", publishable, sources=sources)
+            run = Run(run_id, engine, kind, case_set, publishable, sources=sources)
             runs.append((run, frame))
     return runs

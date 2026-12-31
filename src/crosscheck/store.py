@@ -79,10 +79,10 @@ def write_run(store, run, answers):
         if target.exists():
             if not manifest.keys() & entries.keys():
                 raise ValueError(f"Remove the unfinished folder runs/{run.id} and write it again")
-            for name, entry in entries.items():
-                if manifest.get(name) != entry:
-                    raise ValueError("Choose a new run id for different content")
-                _verify(root, name, manifest)
+            # Compare what the files say: another library version can write other bytes.
+            old, rows = read_run(root, run.id)
+            if old != run or not rows.equals(frame.reset_index(drop=True)):
+                raise ValueError("Choose a new run id for different content")
             return
         if manifest.keys() & entries.keys():
             raise ValueError("Restore missing run directory before writing")
@@ -104,6 +104,8 @@ def read_run(store, run_id):
     for file in ("run.json", "answers.parquet"):
         _verify(root, f"{folder}/{file}", manifest)
     run = Run(**json.loads((root / folder / "run.json").read_bytes()))
+    if run.id != run_id:
+        raise ValueError(f"Rename the folder runs/{run_id}: its record says {run.id}")
     frame = pd.read_parquet(root / folder / "answers.parquet")
     return run, validate(frame)
 
@@ -114,8 +116,7 @@ def check_store(store):
     files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     if changed := files ^ (set(manifest) | {"manifest.json"}):
         raise ValueError(f"Restore missing or remove unknown files: {sorted(changed)}")
-    for name in manifest:
-        _verify(root, name, manifest)
-        is_run = public and name.endswith("/run.json")
-        if is_run and not Run(**json.loads((root / name).read_bytes())).publishable:
-            raise ValueError(f"Take {name} out of this public store: it isn't publishable")
+    for run_id in sorted({name.split("/")[1] for name in manifest}):
+        run, _ = read_run(root, run_id)
+        if public and not run.publishable:
+            raise ValueError(f"Take runs/{run_id} out of this public store: it isn't publishable")

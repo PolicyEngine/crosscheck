@@ -1,6 +1,8 @@
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
+from numbers import Real
 
 import pandas as pd
 
@@ -20,16 +22,17 @@ class Comparison:
 
 def _pick(frame, picks, side):
     frame = answers(frame)
-    repeated = frame.duplicated(KEY[:-1], keep=False)
-    needed = set(frame.loc[repeated, "case_id"])
-    choices = {k: str(v) for k, v in (picks or {}).items()}
+    choices = {str(k): str(v) for k, v in (picks or {}).items()}
     attempts = set(zip(frame.case_id, frame.attempt)) if choices else set()
-    if needed - choices.keys() or not choices.items() <= attempts:
-        raise ValueError(f"Supply pick_{side} with an existing attempt for each repeated case")
-    if choices:
-        chosen = frame.case_id.map(choices)
-        frame = frame[chosen.isna() | frame.attempt.eq(chosen)].copy()
-    return frame
+    # Only answers with several attempts need a choice. An answer with one attempt always stays.
+    several = frame.duplicated(KEY[:-1], keep=False)
+    chosen = frame.attempt.eq(frame.case_id.map(choices)).fillna(False).astype(bool)
+    kept = frame[~several | chosen]
+    if len(kept) != len(frame.drop_duplicates(KEY[:-1])) or not choices.items() <= attempts:
+        raise ValueError(
+            f"Supply pick_{side} with an attempt that exists for every repeated answer of a case"
+        )
+    return kept
 
 
 def _coverage(frame):
@@ -76,7 +79,7 @@ def compare(
     differences = {}
     for field in ("law", "view", "settings", "input_map"):
         pair = getattr(a, field), getattr(b, field)
-        if pair[0] != pair[1]:
+        if json.dumps(pair[0], sort_keys=True) != json.dumps(pair[1], sort_keys=True):
             differences[field] = "not known" if field == "law" and None in pair else pair
     return Comparison(a, b, rows, differences)
 
@@ -94,11 +97,13 @@ def tally(comparison, by=(), weights=None):
 
     result = counts(groups.size())
     if weights is not None:
+        weights = {str(case): weight for case, weight in dict(weights).items()}
         if set(rows.case_id) - weights.keys():
             raise ValueError("Provide weights for every case")
-        rows["_weight"] = rows.case_id.map(weights)
-        if not all(isinstance(w, (float, int)) and isfinite(w) for w in rows["_weight"]):
-            raise ValueError("Provide finite numeric weights for every case")
+        used = [weights[case] for case in rows.case_id.unique()]
+        if not all(isinstance(w, Real) and isfinite(w) and w >= 0 for w in used):
+            raise ValueError("Provide finite nonnegative weights for every case")
+        rows["_weight"] = rows.case_id.map(weights).astype(float)
         weighted = counts(groups["_weight"].sum())
         for name in OUTCOMES:
             result[f"weight_{name}"] = weighted[name]
