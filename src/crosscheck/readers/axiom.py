@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..answers import COLUMNS, answers
-from ..run import LOCAL, Run, source
+from ..answers import COLUMNS, answers, valid_period
+from ..run import Run, source, without_paths
 
 # The only fields of a report's provenance that enter a run record.
 AXIOM = ("axiom_rules_engine", "axiom_rules_engine_version", "axiom_rules_engine_sha")
@@ -59,11 +59,9 @@ def _pairs(case):
 
 
 def _text(errors):
-    """An engine's own words, cut off where a path on somebody's machine begins."""
+    """An engine's own words, without a path on somebody's machine."""
     parts = errors if isinstance(errors, list) else [errors]
-    text = "; ".join(str(part) for part in parts)
-    local = LOCAL.search(text)
-    return text[: local.start()] + "[path removed]" if local else text
+    return without_paths("; ".join(str(part) for part in parts))
 
 
 def _undetermined(entry, side):
@@ -139,9 +137,26 @@ def _tolerance(report, question, entry):
     return None, 0
 
 
+def _case_period(case, period):
+    """The period of a case's answers. One label can't cover answers for several years."""
+    for field in ("validation_year", "tax_year", "fiscal_year"):
+        if case.get(field) is not None and str(case[field])[:4] != period[:4]:
+            raise ValueError(f"Split the report by year: a case states another {field}")
+    own = case.get("period")
+    if isinstance(own, str) and valid_period(own):
+        if own[:4] != period[:4]:
+            raise ValueError("Split the report by year: a case states another period")
+        return own if len(own) > len(period) else period
+    return period
+
+
 def _check_whole(report, cases, count):
     """Refuse a report that can't show it holds every answer."""
-    stated = _dict(report.get("summary")).get("comparison_count")
+    summary = _dict(report.get("summary"))
+    stated = summary.get("comparison_count")
+    parts = summary.get("match_count"), summary.get("mismatch_count")
+    if stated is None and None not in parts:
+        stated = sum(parts)
     shortened = any("left_engine" in case and "matches" not in case for case in cases)
     _require(stated is not None or not shortened, "no matches and no comparison_count to check")
     _require(stated is None or stated == count, "comparison_count differs")
@@ -175,8 +190,7 @@ def read_axiom_report(path, *, case_set, publishable, entity_type=None, period=N
             _require(case.get("right_engine"), "missing right_engine")
         else:
             _require(case.get("concept"), "missing concept")
-        if case.get("validation_year", year) != year:
-            raise ValueError("Split the report by year: a case states another validation_year")
+        when = _case_period(case, period)
         cid = str(case["case_id"])
         unit = entity_type or (case.get("metadata") or {}).get("axiom_entity")
         if not unit:
@@ -195,12 +209,14 @@ def read_axiom_report(path, *, case_set, publishable, entity_type=None, period=N
                 laws[engine] = law
                 why = _undetermined(info, side)
                 answer = _value(values[engine], case.get(f"{side}_errors"), why)
-                records[engine].append((cid, unit, cid, q, period, "1", *answer, None, None))
+                records[engine].append((cid, unit, cid, q, when, "1", *answer, None, None))
             if match is not None:
                 verdicts.append((cid, q, a, b, match, *_tolerance(report, q, info)))
         _require(seen, "case has no comparison values")
     _check_whole(report, cases, count)
     engines = report.get("engines")
+    if isinstance(engines, list):
+        engines = dict.fromkeys(map(str, engines))
     if isinstance(engines, dict) and "left" not in engines:
         read = {re.sub(r"_\d{4}$", "", engine) for engine in records}
         extra = engines.keys() - read - {"versions"}

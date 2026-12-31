@@ -81,7 +81,9 @@ def write_run(store, run, answers):
                 raise ValueError(f"Remove the unfinished folder runs/{run.id} and write it again")
             # Compare what the files say: another library version can write other bytes.
             old, rows = read_run(root, run.id)
-            if old != run or not rows.equals(frame.reset_index(drop=True)):
+            if _json(asdict(old)) != _json(asdict(run)) or not rows.equals(
+                frame.reset_index(drop=True)
+            ):
                 raise ValueError("Choose a new run id for different content")
             return
         if manifest.keys() & entries.keys():
@@ -116,7 +118,11 @@ def check_store(store):
     files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     if changed := files ^ (set(manifest) | {"manifest.json"}):
         raise ValueError(f"Restore missing or remove unknown files: {sorted(changed)}")
-    for run_id in sorted({name.split("/")[1] for name in manifest}):
+    runs = {name.split("/")[1] for name in manifest}
+    known = {f"runs/{run_id}/{file}" for run_id in runs for file in ("run.json", "answers.parquet")}
+    if extra := manifest.keys() - known:
+        raise ValueError(f"Remove files that belong to no run: {sorted(extra)}")
+    for run_id in sorted(runs):
         run, _ = read_run(root, run_id)
         if public and not run.publishable:
             raise ValueError(f"Take runs/{run_id} out of this public store: it isn't publishable")

@@ -4,8 +4,12 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
-# The start of a path on somebody's machine: /x, ~/x, C:\x, \\host or file:/x.
-LOCAL = re.compile(r"(?:^|(?<=[\s'\"=(,\[]))(?:~[^\s/\\]*[\\/]|[A-Za-z]:[\\/]|\\\\|/(?=\S))|file:/")
+# Folders, drives and hosts that place a path on somebody's machine, wherever they stand.
+LOCAL = re.compile(
+    r"/(?:Users|home|root|private|var|tmp|Volumes|mnt|opt)/|(?<![A-Za-z])[A-Za-z]:[\\/](?!/)"
+    r"|\\\\\w|~(?:[A-Za-z][\w.-]*)?[\\/]|file:/",
+    re.IGNORECASE,
+)
 ROLES = ("answers", "households", "engine", "input_map", "questions", "other")
 
 
@@ -14,6 +18,12 @@ def check_id(name):
         raise ValueError("Use a lowercase run id starting with a letter or digit, up to 120 chars")
     if name.endswith(".") or re.match(r"(con|prn|aux|nul|com\d|lpt\d)(\.|$)", name):
         raise ValueError("Choose a portable run id without a trailing dot or reserved device name")
+
+
+def without_paths(text):
+    """The text, cut off where a path on somebody's machine begins."""
+    local = LOCAL.search(text)
+    return text[: local.start()] + "[path removed]" if local else text
 
 
 def _texts(value):

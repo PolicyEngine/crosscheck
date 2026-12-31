@@ -1,7 +1,8 @@
 import re
 from datetime import date
+from decimal import Decimal
 
-import pandas as pd
+import numpy as np
 
 KEY = ["case_id", "entity_type", "entity_id", "question", "period", "attempt"]
 COLUMNS = KEY + ["status", "value", "reason", "source_status", "raw"]
@@ -22,9 +23,7 @@ def valid_period(value):
 
 
 def _has_decimals(ids):
-    if ids.dtype == object:
-        return ids.dropna().map(lambda v: isinstance(v, float)).any()
-    return pd.api.types.is_float_dtype(ids)
+    return any(isinstance(v, (float, np.floating, Decimal)) for v in ids.dropna().unique())
 
 
 def answers(frame):

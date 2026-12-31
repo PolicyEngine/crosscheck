@@ -178,15 +178,31 @@ def test_year_of_a_case(tmp_path):
     cases = [CASE | {"validation_year": 2041}, CASE | {"case_id": "b", "validation_year": 2044}]
     with pytest.raises(ValueError, match="Split the report by year"):
         read_axiom_report(report(tmp_path, cases=cases, case_count=2))
-    cases[1]["validation_year"] = 2041
-    assert read_axiom_report(report(tmp_path, cases=cases, case_count=2))
+    for field, other in (
+        ("tax_year", "2044-45"),
+        ("fiscal_year", "2042-43"),
+        ("period", "2042-07"),
+    ):
+        with pytest.raises(ValueError, match=f"another {field}"):
+            read_axiom_report(report(tmp_path, CASE | {field: other}))
+    for own in ({"validation_year": "2041"}, {"validation_year": None}, {"tax_year": "2041-42"}):
+        (_, frame), *_ = read_axiom_report(report(tmp_path, CASE | own))[0]
+        assert frame.period.item() == "2041"
+    path = report(tmp_path, CASE | {"validation_year": 2041}, validation_year=None)
+    assert read_axiom_report(path, period="2041")
+    (_, frame), *_ = read_axiom_report(report(tmp_path, CASE | {"period": "2041-07"}))[0]
+    assert frame.period.item() == "2041-07"
 
 
 def test_mismatches_without_a_count(tmp_path):
     """A report that lists only mismatches must state how many comparisons it made."""
-    path = report(tmp_path, PAIR, summary={"match_count": 9, "mismatch_count": 1})
+    path = report(tmp_path, PAIR, summary={})
     with pytest.raises(IncompleteReport, match="no matches and no comparison_count"):
         read_axiom_report(path, entity_type="person")
+    counts = {"match_count": 9, "mismatch_count": 1}
+    for case in (PAIR, PAIR | {"matches": []}):
+        with pytest.raises(IncompleteReport, match="comparison_count differs"):
+            read_axiom_report(report(tmp_path, case, summary=counts), entity_type="person")
 
 
 def test_nothing_local_gets_through(tmp_path):
@@ -195,6 +211,10 @@ def test_nothing_local_gets_through(tmp_path):
     runs, _ = read_axiom_report(report(tmp_path, case, suite="/Users/robin/s"), entity_type="x")
     assert runs[0][1].reason.item() == "no file: [path removed]"
     assert "robin" not in str(runs)
+    for text in ("read `/Users/robin/x`", "path:/home/robin/x", "-I/tmp/robin", r"at C:\\robin"):
+        case = PAIR | {"left_errors": [text]}
+        runs, _ = read_axiom_report(report(tmp_path, case), entity_type="x")
+        assert "robin" not in runs[0][1].reason.item()
     for name in ("/Users/robin/alpha", "~/alpha", "C:/alpha"):
         with pytest.raises(ValueError, match="Take local paths out"):
             read_axiom_report(report(tmp_path, PAIR | {"left_engine": name}), entity_type="x")
@@ -213,6 +233,8 @@ def test_engine_the_reader_does_not_know(tmp_path):
     engines = {"axiom": "a", "policyengine": "b", "gamma": "c", "versions": {}}
     with pytest.raises(IncompleteReport, match="no readable answers of .*gamma"):
         read_axiom_report(report(tmp_path, CASE | {"gamma": 1}, engines=engines))
+    with pytest.raises(IncompleteReport, match="no readable answers of .*gamma"):
+        read_axiom_report(report(tmp_path, engines=["axiom", "policyengine", "gamma"]))
 
 
 def test_unit_names(tmp_path):

@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..answers import COLUMNS, KEY, answers
-from ..run import Run, source
+from ..run import Run, source, without_paths
 
 # "head_start" is a programme, not the head's answer to "start".
 PERSON = re.compile(r"(head(?!_start)|spouse|child\d+|dependent\d+)_(.+)")
@@ -24,7 +24,7 @@ def _row(case, variable, period, attempt, raw, error=None):
     status, reason, value = "answered", None, None
     if raw is None or raw == "":
         empty = "the file holds no value" if error is None else "the model gave no answer"
-        status, reason = "no_answer", error or empty
+        status, reason = "no_answer", without_paths(error or empty)
     else:
         try:
             value = float(raw)

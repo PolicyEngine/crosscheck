@@ -17,7 +17,8 @@ class _Loader(yaml.SafeLoader):
     """YAML keeps the last of two equal keys, which would lose a scope without a word."""
 
     def construct_mapping(self, node, deep=False):
-        keys = [self.construct_object(key, deep=True) for key, _ in node.value]
+        own = [key for key, _ in node.value if key.tag != "tag:yaml.org,2002:merge"]
+        keys = [self.construct_object(key, deep=True) for key in own]
         if repeated := {str(key) for key in keys if keys.count(key) > 1}:
             raise ValueError(f"Write {sorted(repeated)} once{node.start_mark}")
         return super().construct_mapping(node, deep)

@@ -1,8 +1,10 @@
 import json
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
@@ -23,6 +25,7 @@ from crosscheck import (
     tally,
     write_run,
 )
+from crosscheck.answers import answers as valid
 from crosscheck.compare import OUTCOMES
 from crosscheck.store import _entry
 
@@ -357,6 +360,37 @@ def test_float_ids():
         compare((A, mixed), (B, mixed), tolerance=0)
 
 
+@pytest.mark.parametrize(
+    "ids",
+    [
+        pd.Series([7.0, 8.0]).astype("category"),
+        pd.Series([np.float32(7), "b"], dtype=object),
+        pd.Series([Decimal("7.0"), "b"], dtype=object),
+    ],
+)
+def test_decimal_ids_in_other_types(ids):
+    """The values count, whatever type the column has. A table without rows holds none."""
+    with pytest.raises(ValueError, match="Turn case_id into whole numbers"):
+        valid(rows([1, 2]).assign(case_id=ids))
+    empty = rows([1]).iloc[:0]
+    assert valid(empty.assign(case_id=empty.case_id.astype(float))).empty
+
+
+def test_ordinary_text_is_no_path():
+    """Fractions, units, web addresses and parameter names stay."""
+    for text in ("about ~3/4 of rows", "USD /month", "https://x.org/a", "/gov/irs/credits", "n/a"):
+        assert replace(A, note=text).note == text
+    for text in (
+        "path:/Users/robin/x",
+        "</home/robin>",
+        "~robin/x",
+        r"\\host\x",
+        "sqlite:////tmp/a",
+    ):
+        with pytest.raises(ValueError, match="Take local paths out"):
+            replace(A, note=text)
+
+
 def test_law_is_text():
     """2041 and "2041" are one law, so only the text is accepted."""
     for field in ("law", "release", "build_date"):
@@ -399,6 +433,8 @@ def test_settings_survive_storage(tmp_path):
     run = replace(A, settings={"pair": (1, 2), "on": True})
     write_run(tmp_path, run, rows([1]))
     assert read_run(tmp_path, A.id)[0] == run
+    with pytest.raises(ValueError, match="Choose a new run id"):
+        write_run(tmp_path, replace(run, settings={"pair": [1, 2], "on": 1}), rows([1]))
     other = replace(B, settings={"pair": [1, 2], "on": 1})
     result = compare((run, rows([1])), (other, rows([1])), tolerance=0)
     assert "settings" in result.differences
@@ -436,9 +472,25 @@ def test_store_with_half_a_run(tmp_path):
         check_store(tmp_path)
 
 
+def test_listed_file_of_no_run(tmp_path):
+    """A file that belongs to no run doesn't pass, even when the manifest lists it."""
+    create_store(tmp_path, public=True)
+    write_run(tmp_path, A, rows([1]))
+    extra, manifest = tmp_path / "runs/alpha/extra.json", tmp_path / "manifest.json"
+    extra.write_text("{}")
+    data = json.loads(manifest.read_text())
+    data["files"]["runs/alpha/extra.json"] = _entry(extra)
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="belong to no run"):
+        check_store(tmp_path)
+
+
 def test_repeated_question_key(tmp_path):
     """YAML would keep the last of two equal keys and lose the first one's scope."""
     path = tmp_path / "questions.yaml"
+    path.write_text("a: &a {unit: count}\nseed:\n  <<: *a\n  label: Seeds\n")
+    with pytest.raises(ValueError, match="seed: supply what"):
+        check_questions(path)
     path.write_text("seed:\n  unit: count\n  unit: rate\n")
     with pytest.raises(ValueError, match="Write .*unit.* once"):
         check_questions(path)
