@@ -27,10 +27,11 @@ class Run:
     engine: str
     kind: str
     case_set: str
+    publishable: bool
     release: str | None = None
     build_date: str | None = None
     packages: dict = field(default_factory=dict)
-    law: str | int | None = None
+    law: str | None = None
     view: str | None = None
     settings: dict = field(default_factory=dict)
     input_map: str | None = None
@@ -49,6 +50,10 @@ class Run:
             raise ValueError("Set kind to rules_engine, published, ai_model or ruling")
         if not self.engine or not self.case_set or "" in vars(self).values():
             raise ValueError("Supply engine and case_set and use null for unknown fields")
+        if not isinstance(self.publishable, bool):
+            raise TypeError("Set publishable to True or False: may these households be public?")
+        if self.law is not None and not isinstance(self.law, str):
+            raise TypeError("Give law as text such as '2041' or as null")
         if not isinstance(self.packages, dict) or not all(
             isinstance(s, str) and s.strip() for pair in self.packages.items() for s in pair
         ):

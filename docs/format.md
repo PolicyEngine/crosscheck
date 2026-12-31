@@ -10,11 +10,13 @@ runs/<id>/run.json
 runs/<id>/answers.parquet
 ```
 
-The manifest is a JSON object keyed by each other file's relative path with forward slashes. Each entry has `sha256` and `bytes`. A table also has `rows`. JSON keys are sorted. Parquet rows are sorted by the six key columns in the order below. With the same library versions, reordering the input preserves the stored bytes.
+The manifest is a JSON object with `public` (true or false) and `files`, which is keyed by each other file's relative path with forward slashes. Each entry has `sha256` and `bytes`. A table also has `rows`. JSON keys are sorted. Parquet rows are sorted by the six key columns in the order below. With the same library versions, reordering the input preserves the stored bytes.
 
-`write_run(store, run, answers)` stages a whole directory, renames it into place and atomically replaces the manifest. Use a single writer. An identical run is left alone. Reusing an id for different content raises. A crash between the two renames can leave an unlisted complete directory.
+`create_store(path, *, public)` makes an empty store in a new or empty folder. `public` has no default and nothing changes it later. A public store refuses a run whose `publishable` is false. A private store takes both kinds.
 
-`list_runs(store)` returns sorted ids. `read_run(store, run_id)` verifies both files and returns a pair of a Run and a pandas DataFrame. `check_store(store)` raises for changed, missing or unlisted files.
+`write_run(store, run, answers)` stages a whole directory, renames it into place and atomically replaces the manifest. Use a single writer. An identical run is left alone. Reusing an id for different content raises. A crash between the two renames can leave an unlisted directory. Writing the run again then says to remove it.
+
+`list_runs(store)` returns sorted ids. `read_run(store, run_id)` verifies both files and returns a pair of a Run and a pandas DataFrame. `check_store(store)` raises for changed, missing or unlisted files, and for a run in a public store that isn't publishable.
 
 ## Run record
 
@@ -26,11 +28,12 @@ The frozen Run dataclass serializes to a JSON object. Use null for unknown optio
 | id | Up to 120 lowercase ASCII letters, digits, dots, underscores or hyphens. Start with a letter or digit. Avoid trailing dots and reserved device names. |
 | engine | Engine name |
 | kind | `rules_engine`, `published` for figures from a file, `ai_model` or `ruling` for accepted answers |
+| publishable | True or false, with no default: may these rows be made public? A run over licensed survey data is false, also when its ids are changed. |
 | release | Stated version or null |
 | build_date | Build day or null |
 | packages | Package names mapped to version strings |
 | case_set | Identifier shared by runs on the same set of households |
-| law | Stated year or date of law, or null. This may differ from the answer period. |
+| law | Stated year or date of law as text, or null. This may differ from the answer period. |
 | view | Tool's name for this setup or null |
 | settings | Names mapped to JSON values for switches and inputs that depart from normal use |
 | input_map | Name and version of the household input map or null |
@@ -70,17 +73,17 @@ Only `answered` has a value. Use `no_answer` when the engine ran but gave nothin
 | --- | --- |
 | label and what | A plain label and one sentence defining the figure |
 | entity_type and unit | Unit of observation and a three-letter currency code, yes_no, count or rate |
-| includes and leaves_out | Two lists of phrases, either of which may be empty |
+| includes and leaves_out | Two lists of phrases, either of which may be empty. No phrase is in both. |
 | law | Citation or null |
 | engines | Mapping from engine name to source and scope |
 
-An engine's source names one output or lists several. Scope maps phrases from the two lists to `included`, `folded_in` (inseparable), `excluded` (calculated separately), `not_modeled` or `no_input`. Record departures explicitly. `scope_gaps(questions, question, engine_a, engine_b)` maps each phrase with two different explicit treatments to their ordered pair. Silence creates no gap.
+An engine's source names one output or lists several. Scope maps phrases from the two lists to `included`, `folded_in` (inseparable), `excluded` (calculated separately), `not_modeled` or `no_input`. List only where the engine departs from the definition: an engine that says nothing about a phrase follows it. `scope_gaps(questions, question, engine_a, engine_b)` returns each thing that is in one engine's figure (`included` or `folded_in`) and not in the other's, with both treatments. An empty result means the two figures cover the same things, as far as the definitions say.
 
 ## Comparisons and rates
 
 `compare(left, right, *, tolerance, relative=0.0, pick_left=None, pick_right=None, allow_partial=False)` takes two run and frame pairs. Require equal case sets, complete runs unless explicitly allowed, the same entity types and at least one shared period per shared question.
 
-If a key before attempt has several attempts, supply a case-to-attempt mapping on that side. Each choice must exist. For selected cases the chosen answers align in comparison slot `1` and the original attempts remain in separate columns. Stored keys never change.
+If a key before attempt has several attempts, supply a case-to-attempt mapping on that side. Each choice must exist. After that every key has one answer a side, so the two meet whatever their attempts are called. Both attempt names stay in the rows.
 
 A Comparison has left and right Run records, rows for the union of keys and differences in law, view, settings and input_map. A law known on only one side gives `not known`. Side columns end in `_left` or `_right`. An absent row has null status. Difference is left minus right.
 
@@ -92,15 +95,17 @@ Give an absolute tolerance or a mapping covering every question. With just one a
 
 ## Readers
 
-`from_wide(frame, *, case_id, entity_type, entity_id, period, questions, missing)` uses column names for both ids, constants for type and period and a column-to-question mapping. Empty cells require a mapping by column or a function taking column and row, returning a status and reason pair. Missing instructions raise with the column and count. Keep one row per unit first.
+`from_wide(frame, *, case_id, entity_type, entity_id, period, questions, missing)` uses column names for both ids, constants for type and period and a column-to-question mapping. Ids held as decimal numbers are refused, because 7.0 and 7 would be two households. Empty cells require a mapping by column or a function taking column and row, returning a status and reason pair. Missing instructions raise with the column and count. Keep one row per unit first.
 
-`read_axiom_report(path, *, entity_type=None, period=None)` returns a list of run and answer pairs together with a separate verdict table. It requires cases matching case_count, no dashboard_truncation, both values present as keys and a matching summary.comparison_count when stated. IncompleteReport has no override. Use validation_year as period, or supply the missing period. Conflicting periods raise. Supply an entity type or provide metadata.axiom_entity on each case.
+Both readers take `publishable` from the caller, because a file doesn't say whether its households may be published.
+
+`read_axiom_report(path, *, publishable, entity_type=None, period=None)` returns a list of run and answer pairs together with a separate verdict table. It requires cases matching case_count, no dashboard_truncation, both values present as keys and a matching summary.comparison_count when stated. IncompleteReport has no override. Use validation_year as period, or supply the missing period. Conflicting periods raise. Supply an entity type or provide metadata.axiom_entity on each case.
 
 Engine columns pair axiom with policyengine, taxsim or taxsim followed by an underscore and law year. Otherwise the law is validation_year when stated. Pair verdicts use axiom_vs_ followed by the engine key, or the case itself for two engines. A verdict without its engine raises. A report can omit verdicts. Left and right reports take engine names verbatim and read matches and mismatches. Side errors give error rows. Null without an error gives no_answer. Other values must be numbers or booleans.
 
-The verdict columns are case_id, question, left, right and match. Left and right name engines. The table's `attrs["tolerances"]` holds absolute and relative pairs in row order. Only selected version, timestamp and rule commit fields enter run metadata.
+The verdict columns are case_id, question, left, right and match. Left and right name engines. The table's `attrs["tolerances"]` holds absolute and relative pairs in row order, taken from the entry, else its concept, else the whole report. The absolute one is null when the report states none. Only named version, commit and date fields enter the run record, and a value that could be a path is dropped.
 
-`read_policybench(folder, *, country, period)` returns one run per model from predictions.csv.gz and a ruling run from reference_outputs.csv and reference_readings.json. It preserves prediction text. Empty text gives no_answer with the supplied error or “the model gave no answer”. Nonfinite and nonnumeric text gives unreadable.
+`read_policybench(folder, *, publishable, country, period)` returns one run per model from predictions.csv.gz and a ruling run from reference_outputs.csv and reference_readings.json. It preserves prediction text. Empty text gives no_answer with the supplied error or “the model gave no answer”. Nonfinite and nonnumeric text gives unreadable.
 
 Prefixes head_, spouse_, child followed by digits and an underscore, and dependent followed by digits and an underscore identify people. Use the prefix without its final underscore as entity id and replace it with person_ in the question. Other variables belong to the household.
 

@@ -6,11 +6,13 @@ Each comparison tool keeps running its own models and exports its answers as row
 
 Store each engine's answers once. Choose any two runs and a tolerance when you want to compare them. Adding another engine takes one more run.
 
+**A run holds one answer per household, under the household's id. A run over licensed survey data never goes into a public store, not even with changed ids.** Each run says whether it's publishable, each store says whether it's public, and a public store refuses a run that isn't publishable. Neither has a default.
+
 ## The format
 
 | Part | Contents |
 | --- | --- |
-| `manifest.json` | Relative paths, SHA256 digests, byte sizes and table row counts |
+| `manifest.json` | Whether the store is public, then relative paths, SHA256 digests, byte sizes and table row counts |
 | `runs/<id>/run.json` | One engine, its version and settings, the case set, law and sources |
 | `runs/<id>/answers.parquet` | One row per case, entity type, entity id, question, period and attempt. Each row records status, value, reason, source status and raw text. |
 | Caller’s `questions.yaml` | Definitions, units and the scope of each engine's outputs |
@@ -25,7 +27,7 @@ The invented table has a row for each tax unit. Two tax units in the first house
 ```python
 from tempfile import TemporaryDirectory
 import pandas as pd
-from crosscheck import Run, compare, from_wide, read_run, share, tally, write_run
+from crosscheck import Run, compare, create_store, from_wide, read_run, share, tally, write_run
 
 tax = pd.DataFrame(
     {
@@ -39,8 +41,9 @@ tax = pd.DataFrame(
 units = tax.drop_duplicates(["case", "spm"])
 
 with TemporaryDirectory() as store:
+    create_store(store, public=True)
     for engine in ("alpha", "beta"):
-        run = Run(engine, engine, "rules_engine", "trees")
+        run = Run(engine, engine, "rules_engine", "trees", publishable=True)
         answers = from_wide(
             units,
             case_id="case",

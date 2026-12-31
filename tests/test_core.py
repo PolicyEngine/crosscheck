@@ -13,6 +13,7 @@ from crosscheck import (
     check_questions,
     check_store,
     compare,
+    create_store,
     from_wide,
     list_runs,
     read_run,
@@ -23,8 +24,8 @@ from crosscheck import (
 )
 from crosscheck.compare import OUTCOMES
 
-A = Run("alpha", "alpha", "published", "garden")
-B = Run("beta", "beta", "rules_engine", "garden")
+A = Run("alpha", "alpha", "published", "garden", True)
+B = Run("beta", "beta", "rules_engine", "garden", True)
 
 
 def wide(frame, col="x", **kwargs):
@@ -53,6 +54,8 @@ def test_storage(values):
     frame = rows(values)
     with TemporaryDirectory() as temp:
         first, second = Path(temp) / "a", Path(temp) / "b"
+        create_store(first, public=True)
+        create_store(second, public=True)
         write_run(first, A, frame)
         write_run(second, A, frame.iloc[::-1])
         for p in first.rglob("*"):
@@ -184,12 +187,14 @@ def test_ids(name):
 )
 def test_invalid_answers(tmp_path, changes, hint):
     """Reject malformed keys, statuses and amounts before publishing."""
+    create_store(tmp_path, public=True)
     with pytest.raises(ValueError, match=hint):
         write_run(tmp_path, A, rows([1]).assign(**changes))
 
 
 def test_immutable(tmp_path):
     """Rewrites are idempotent, changed runs need new ids and tampering is reported."""
+    create_store(tmp_path, public=True)
     write_run(tmp_path, A, rows([1]))
     write_run(tmp_path, A, rows([1]))
     check_store(tmp_path)
@@ -205,7 +210,7 @@ def test_immutable(tmp_path):
 
 
 def test_questions(tmp_path):
-    """Report problems together and only compare explicit scope statements."""
+    """Report problems together, and read silence in a scope as following the definition."""
     path = tmp_path / "questions.yaml"
     path.write_text("seed: {unit: bad, engines: {alpha: {scope: {x: bad}}}}")
     with pytest.raises(ValueError) as exc:
@@ -219,16 +224,23 @@ def test_questions(tmp_path):
         "entity_type": "household",
         "unit": "count",
         "includes": ["peas", "beans"],
-        "leaves_out": [],
+        "leaves_out": ["pips", "husks"],
         "law": None,
         "engines": {
-            "alpha": {"source": "x", "scope": {"peas": "included", "beans": "excluded"}},
-            "beta": {"source": ["y"], "scope": {"peas": "no_input"}},
+            "alpha": {"source": "x", "scope": {"beans": "excluded", "pips": "folded_in"}},
+            "beta": {"source": ["y"], "scope": {"peas": "folded_in", "husks": "not_modeled"}},
         },
     }
     path.write_text(yaml.safe_dump({"seed": q}))
-    gaps = scope_gaps(check_questions(path), "seed", "alpha", "beta")
-    assert gaps == {"peas": ("included", "no_input")}
+    checked = check_questions(path)
+    gaps = scope_gaps(checked, "seed", "alpha", "beta")
+    assert gaps == {"beans": ("excluded", "included"), "pips": ("folded_in", "excluded")}
+    with pytest.raises(ValueError, match="Describe .*gamma"):
+        scope_gaps(checked, "seed", "alpha", "gamma")
+    q["leaves_out"].append("peas")
+    path.write_text(yaml.safe_dump({"seed": q}))
+    with pytest.raises(ValueError, match="not both"):
+        check_questions(path)
 
 
 @pytest.mark.parametrize(
@@ -253,6 +265,7 @@ def test_bad_tolerance_and_columns(tmp_path):
     """Tolerances must be usable and no answer columns may be silently lost."""
     with pytest.raises(ValueError, match="Supply finite nonnegative"):
         compare((A, rows([1])), (B, rows([1])), tolerance=-1)
+    create_store(tmp_path, public=True)
     with pytest.raises(ValueError, match="Supply exactly"):
         write_run(tmp_path, A, rows([1]).assign(extra=0))
 
@@ -272,9 +285,68 @@ def test_metadata_types():
 
 def test_missing_manifest_entry(tmp_path):
     """Both files of every published run must remain present and intact."""
+    create_store(tmp_path, public=True)
     write_run(tmp_path, A, rows([1]))
     (tmp_path / "runs/alpha/answers.parquet").write_bytes(b"broken")
     with pytest.raises(ValueError, match="Restore.*manifest"):
         check_store(tmp_path)
     with pytest.raises(ValueError, match="Restore.*manifest"):
         read_run(tmp_path, A.id)
+
+
+def test_publishing(tmp_path):
+    """Rows that may not be published never stand in a public store, however they got there."""
+    with pytest.raises(TypeError, match="publishable"):
+        Run("alpha", "alpha", "published", "garden")
+    with pytest.raises(TypeError, match="Set publishable"):
+        replace(A, publishable=None)
+    with pytest.raises(TypeError, match="public"):
+        create_store(tmp_path / "x")
+    closed = replace(A, publishable=False)
+    public, private = tmp_path / "public", tmp_path / "private"
+    create_store(public, public=True)
+    create_store(private, public=False)
+    with pytest.raises(ValueError, match="private store"):
+        write_run(public, closed, rows([1]))
+    assert list_runs(public) == []
+    write_run(private, closed, rows([1]))
+    write_run(private, B, rows([1]))
+    check_store(private)
+    path = private / "manifest.json"
+    path.write_text(path.read_text().replace('"public": false', '"public": true'))
+    with pytest.raises(ValueError, match="Take runs/alpha/run.json out"):
+        check_store(private)
+    with pytest.raises(ValueError, match="new or empty folder"):
+        create_store(private, public=False)
+    with pytest.raises(ValueError, match="create_store"):
+        write_run(tmp_path / "none", A, rows([1]))
+
+
+def test_unfinished_folder(tmp_path):
+    """A crash between the two renames leaves a folder that says how to go on."""
+    create_store(tmp_path, public=True)
+    manifest = (tmp_path / "manifest.json").read_bytes()
+    write_run(tmp_path, A, rows([1]))
+    (tmp_path / "manifest.json").write_bytes(manifest)
+    with pytest.raises(ValueError, match="Remove the unfinished folder runs/alpha"):
+        write_run(tmp_path, A, rows([1]))
+
+
+def test_attempt_names_do_not_split_a_pair():
+    """Two single answers to one question meet, whatever their attempts are called."""
+    other = rows([2]).assign(attempt="0-1")
+    result = compare((A, rows([2])), (B, other), tolerance=0)
+    assert result.rows.outcome.item() == "within"
+    assert result.rows.attempt_right.item() == "0-1"
+
+
+def test_float_ids():
+    """An id that pandas turned into 7.0 would never meet the same id written 7."""
+    with pytest.raises(ValueError, match="Turn id into whole numbers"):
+        wide(pd.DataFrame({"id": [7.0], "unit": "u", "x": [1]}))
+
+
+def test_law_is_text():
+    """2041 and "2041" are one law, so only the text is accepted."""
+    with pytest.raises(TypeError, match="Give law as text"):
+        replace(A, law=2041)

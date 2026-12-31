@@ -58,35 +58,65 @@ def _value(value, error):
     return "answered", float(value), None
 
 
-def _metadata(provenance, engine):
-    packages = {}
-    for field in ("packages", "package_versions"):
-        for name, version in (provenance.get(field) or {}).items():
-            if version is None or not re.fullmatch(r"[\w.-]+", name):
-                continue
-            if re.fullmatch(r"[\w.+-]+", str(version)):
-                packages[name] = str(version)
+def _stated(value):
+    """A version, commit, data name or date. Anything that could be a path is dropped."""
+    text = "" if value is None else str(value)
+    return text if re.fullmatch(r"[\w.+:=-]+", text) else None
+
+
+def _metadata(report, engine):
+    """What the report says about one engine. Only named fields are read."""
+    provenance = report.get("provenance") or {}
+    oracle = provenance.get("oracle") or {}
+    stated = {}
+    if isinstance(report.get("engines"), dict):
+        stated |= report["engines"].get("versions") or {}
+    stated |= {k: v for k, v in provenance.items() if k.startswith("policyengine")}
     if engine == "axiom":
-        for field in ("rule_files", "axiom_rule_files", "rule_commits"):
-            files = provenance.get(field) or []
-            for i, item in enumerate(files.values() if isinstance(files, dict) else files):
-                commit = item.get("commit") if isinstance(item, dict) else item
-                if isinstance(commit, str) and re.fullmatch("[a-fA-F0-9]{7,64}", commit):
-                    packages[f"axiom-rule-{i}"] = commit
-    made = provenance.get("made_on") or provenance.get("generated_at")
-    if made and not re.fullmatch(r"[\dTtZz:.+ -]+", str(made)):
-        made = None
-    return packages, made
+        own = provenance.get("engine") or {}
+        stated["axiom_rules_engine"] = own.get("axiom_rules_engine_version") or stated.get(
+            "axiom_rules_engine"
+        )
+        stated["axiom_rules_engine_commit"] = own.get("axiom_rules_engine_sha")
+        release = stated["axiom_rules_engine"]
+        packages = {k: v for k, v in stated.items() if k.startswith("axiom")}
+        for item in provenance.get("rulespecs") or []:
+            packages[str(item.get("repo")).split("/")[-1]] = item.get("sha")
+    else:
+        if oracle.get("name") == engine:
+            stated |= {k: v for k, v in oracle.items() if k != "name"}
+        packages = {k: v for k, v in stated.items() if k.startswith(engine)}
+        named = [packages.get(f"{engine}_{part}") for part in ("us", "uk", "release")]
+        release = next((v for v in named if v), None)
+    packages = {k: _stated(v) for k, v in packages.items() if _stated(k) and _stated(v)}
+    made = _stated(provenance.get("generated_at") or provenance.get("generated"))
+    return {"release": _stated(release), "packages": packages, "made_on": made}
 
 
-def read_axiom_report(path, *, entity_type=None, period=None):
+def _tolerance(report, question, entry):
+    """The absolute and relative tolerance: stated by the entry, its concept or the whole report."""
+    whole = report.get("tolerance")
+    if not isinstance(whole, dict):
+        whole = {"absolute": whole}
+    whole = {
+        "tolerance": whole.get("absolute"),
+        "relative_tolerance": whole.get("relative", report.get("relative_tolerance")),
+    }
+    concepts = [c for c in report.get("concepts") or [] if c.get("id") == question]
+    for place in (entry, *concepts, whole):
+        if place.get("tolerance") is not None:
+            return place["tolerance"], place.get("relative_tolerance") or 0
+    return None, 0
+
+
+def read_axiom_report(path, *, publishable, entity_type=None, period=None):
     """Return (runs, verdicts). Verdicts carry row-aligned tolerances in attrs."""
     report = json.loads(Path(path).read_bytes())
     _require(isinstance(report, dict), "missing report object")
     cases = report.get("cases")
     _require(isinstance(cases, list), "missing cases")
     _require(len(cases) == report.get("case_count"), "case_count differs or is absent")
-    _require("dashboard_truncation" not in report, "dashboard_truncation present")
+    _require(not report.get("dashboard_truncation"), "dashboard_truncation says it was shortened")
     year = report.get("validation_year")
     if year is None and period is None:
         raise ValueError("Supply period when validation_year is absent")
@@ -116,33 +146,30 @@ def read_axiom_report(path, *, entity_type=None, period=None):
                 if engine == "axiom" and "left_engine" not in case and engine in seen:
                     continue
                 seen.add(engine)
-                law = year
+                law = None if year is None else str(year)
                 if "left_engine" not in case and engine.startswith("taxsim_"):
-                    law = int(engine.split("_")[1])
+                    law = engine.split("_")[1]
                 laws[engine] = law
                 answer = _value(values[engine], case.get(f"{side}_errors"))
                 records[engine].append((cid, unit, cid, q, period, "1", *answer, None, None))
             if match is not None:
                 verdicts.append((cid, q, a, b, match))
-                absolute = info.get("tolerance", report.get("tolerance"))
-                relative = info.get("relative_tolerance", report.get("relative_tolerance", 0))
-                limits.append((absolute, relative))
+                limits.append(_tolerance(report, q, info))
         _require(seen, "case has no comparison values")
     summary = report.get("summary") or {}
     _require(count == summary.get("comparison_count", count), "comparison_count differs")
     origin = source(path)
     runs = []
     for i, (engine, rows) in enumerate(records.items()):
-        packages, made = _metadata(report.get("provenance") or {}, engine)
         run = Run(
             f"axiom-{origin['sha256'][:16]}-{i}",
             engine,
             "rules_engine",
             report.get("suite") or origin["sha256"],
+            publishable,
             law=laws[engine],
-            packages=packages,
-            made_on=made,
             sources=[origin],
+            **_metadata(report, engine),
         )
         runs.append((run, answers(pd.DataFrame(rows, columns=COLUMNS))))
     table = pd.DataFrame(verdicts, columns=["case_id", "question", "left", "right", "match"])

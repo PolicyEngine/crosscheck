@@ -5,6 +5,7 @@ import yaml
 
 from .answers import ENTITY
 
+IN_FIGURE = ("included", "folded_in")
 SCOPE = ("included", "folded_in", "excluded", "not_modeled", "no_input")
 
 
@@ -36,6 +37,8 @@ def check_questions(path):
             if not isinstance(items, list) or not all(map(_text, items)):
                 errors.append(f"{name}: supply a list of phrases for {key}")
             else:
+                if both := terms & set(items):
+                    errors.append(f"{name}: put {sorted(both)} in includes or leaves_out, not both")
                 terms.update(items)
         if not isinstance(q.get("engines"), dict):
             errors.append(f"{name}: supply an engines mapping")
@@ -61,6 +64,13 @@ def check_questions(path):
 
 
 def scope_gaps(questions, question, engine_a, engine_b):
-    engines = questions[question]["engines"]
-    a, b = (engines.get(e, {}).get("scope", {}) for e in (engine_a, engine_b))
-    return {k: (a[k], b[k]) for k in a.keys() & b.keys() if a[k] != b[k]}
+    """Things in one engine's figure and not in the other's, with how each treats them.
+
+    An engine that says nothing about a thing follows the question's definition.
+    """
+    q = questions[question]
+    if missing := [e for e in (engine_a, engine_b) if e not in q["engines"]]:
+        raise ValueError(f"Describe {missing} under engines of {question} first")
+    default = dict.fromkeys(q["includes"], "included") | dict.fromkeys(q["leaves_out"], "excluded")
+    a, b = (default | q["engines"][e]["scope"] for e in (engine_a, engine_b))
+    return {k: (a[k], b[k]) for k in default if (a[k] in IN_FIGURE) != (b[k] in IN_FIGURE)}

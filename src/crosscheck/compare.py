@@ -54,13 +54,8 @@ def compare(
             raise ValueError(f"Use the same entity_type for {q}")
         if not cx[q][1] & cy[q][1]:
             raise ValueError(f"Choose a shared period for {q}")
-    # Explicitly selected alternatives compare against the other side's single answer.
-    for frame in (x, y):
-        if pick_left or pick_right:
-            frame["original_attempt"] = frame.attempt
-            selected = set(pick_left or {}) | set(pick_right or {})
-            frame.loc[frame.case_id.isin(selected), "attempt"] = "1"
-    rows = x.merge(y, how="outer", on=KEY, suffixes=("_left", "_right"), validate="1:1")
+    # _pick leaves one attempt per key on each side, so its name plays no part in the match.
+    rows = x.merge(y, how="outer", on=KEY[:-1], suffixes=("_left", "_right"), validate="1:1")
     if isinstance(tolerance, Mapping):
         if missing := set(rows.question) - tolerance.keys():
             raise ValueError(f"Provide tolerance for every question including {sorted(missing)}")

@@ -27,7 +27,10 @@ def _json(data):
 
 def _manifest(root):
     path = root / "manifest.json"
-    return json.loads(path.read_bytes()) if path.exists() else {}
+    if not path.exists():
+        raise ValueError("Make the store first with create_store")
+    data = json.loads(path.read_bytes())
+    return data["public"], data["files"]
 
 
 def _entry(path):
@@ -47,12 +50,25 @@ def _verify(root, name, manifest):
     raise ValueError(f"Restore {name}: missing or changed against manifest")
 
 
+def create_store(path, *, public):
+    """Make an empty store. A public one refuses every run that isn't publishable."""
+    if not isinstance(public, bool):
+        raise TypeError("Set public to True or False")
+    root = Path(path)
+    if root.exists() and any(root.iterdir()):
+        raise ValueError(f"Choose a new or empty folder: {root.name} holds files")
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "manifest.json").write_bytes(_json({"public": public, "files": {}}))
+
+
 def write_run(store, run, answers):
     root = Path(store)
+    public, manifest = _manifest(root)
+    if public and not run.publishable:
+        raise ValueError(f"Keep {run.id} in a private store: its run isn't publishable")
     target = root / "runs" / run.id
     target.parent.mkdir(parents=True, exist_ok=True)
     frame = validate(answers).sort_values(KEY)
-    manifest = _manifest(root)
     with TemporaryDirectory(dir=root) as temp:
         folder = Path(temp) / run.id
         folder.mkdir()
@@ -61,6 +77,8 @@ def write_run(store, run, answers):
         pq.write_table(table.replace_schema_metadata(), folder / "answers.parquet")
         entries = {f"runs/{run.id}/{p.name}": _entry(p) for p in folder.iterdir()}
         if target.exists():
+            if not manifest.keys() & entries.keys():
+                raise ValueError(f"Remove the unfinished folder runs/{run.id} and write it again")
             for name, entry in entries.items():
                 if manifest.get(name) != entry:
                     raise ValueError("Choose a new run id for different content")
@@ -69,19 +87,19 @@ def write_run(store, run, answers):
         if manifest.keys() & entries.keys():
             raise ValueError("Restore missing run directory before writing")
         pending = Path(temp) / "manifest.json"
-        pending.write_bytes(_json(manifest | entries))
+        pending.write_bytes(_json({"public": public, "files": manifest | entries}))
         folder.rename(target)
         pending.replace(root / "manifest.json")
 
 
 def list_runs(store):
-    return sorted(p.split("/")[1] for p in _manifest(Path(store)) if p.endswith("/run.json"))
+    return sorted(p.split("/")[1] for p in _manifest(Path(store))[1] if p.endswith("/run.json"))
 
 
 def read_run(store, run_id):
     check_id(run_id)
     root = Path(store)
-    manifest = _manifest(root)
+    _, manifest = _manifest(root)
     folder = f"runs/{run_id}"
     for file in ("run.json", "answers.parquet"):
         _verify(root, f"{folder}/{file}", manifest)
@@ -92,9 +110,12 @@ def read_run(store, run_id):
 
 def check_store(store):
     root = Path(store)
-    manifest = _manifest(root)
+    public, manifest = _manifest(root)
     files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     if changed := files ^ (set(manifest) | {"manifest.json"}):
         raise ValueError(f"Restore missing or remove unknown files: {sorted(changed)}")
     for name in manifest:
         _verify(root, name, manifest)
+        is_run = public and name.endswith("/run.json")
+        if is_run and not Run(**json.loads((root / name).read_bytes())).publishable:
+            raise ValueError(f"Take {name} out of this public store: it isn't publishable")

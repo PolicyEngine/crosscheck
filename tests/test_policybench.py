@@ -11,8 +11,8 @@ def test_policybench(tmp_path):
     """Preserve prediction text and distinguish people and alternate rulings from ordinary cases."""
     with gzip.open(tmp_path / "predictions.csv.gz", "wt") as stream:
         stream.write(
-            "model,scenario_id,variable,prediction,error\n"
-            "alpha,a,head_seed,03.00,\n"
+            "model,scenario_id,variable,prediction,error,raw_response\n"
+            f"alpha,a,head_seed,03.00,,{'long reply ' * 20_000}\n"
             "beta,b,spouse_seed,,offline\n"
             "alpha,a,child2_seed,NaN,\n"
             "beta,a,dependent3_seed,inf,\n"
@@ -40,9 +40,9 @@ def test_policybench(tmp_path):
         ]
     }
     (tmp_path / "reference_readings.json").write_text(json.dumps(data))
-    a, b, ruling = read_policybench(tmp_path, country="xx", period="2041")
+    a, b, ruling = read_policybench(tmp_path, publishable=True, country="xx", period="2041")
     assert [run.kind for run, _ in (a, b, ruling)] == ["ai_model", "ai_model", "ruling"]
-    assert list(a[1].raw) == ["03.00", "NaN", "", "mud"]
+    assert a[1].raw.fillna("none").tolist() == ["03.00", "NaN", "none", "mud"]
     assert list(a[1].status) == ["answered", "unreadable", "no_answer", "unreadable"]
     assert a[1].reason.iloc[2] == "the model gave no answer"
     assert list(b[1].entity_id) == ["spouse", "dependent3"]

@@ -30,15 +30,21 @@ def _row(case, variable, period, attempt, raw, error=None):
                 raise ValueError
         except (TypeError, ValueError, OverflowError):
             status, reason, value = "unreadable", "expected a finite number", None
-    text = raw if error is not None else None
+    text = (raw or None) if error is not None else None
     return case, entity, unit, question, period, attempt, status, value, reason, None, text
 
 
 def _predictions(path, period):
-    with gzip.open(path, "rt", encoding="utf-8-sig", newline="") as stream:
-        for item in csv.DictReader(stream):
-            cid, variable = item["scenario_id"], item["variable"]
-            yield item["model"], _row(cid, variable, period, "1", item["prediction"], item["error"])
+    # A model's whole reply stands in one field and can pass the csv module's usual limit.
+    usual = csv.field_size_limit(2**31 - 1)
+    try:
+        with gzip.open(path, "rt", encoding="utf-8-sig", newline="") as stream:
+            for item in csv.DictReader(stream):
+                raw, error = item["prediction"], item["error"]
+                row = _row(item["scenario_id"], item["variable"], period, "1", raw, error)
+                yield item["model"], row
+    finally:
+        csv.field_size_limit(usual)
 
 
 def _reference(outputs, readings, period):
@@ -86,7 +92,7 @@ def _frames(records):
         yield model, frame
 
 
-def read_policybench(folder, *, country, period):
+def read_policybench(folder, *, publishable, country, period):
     """Read model predictions and expand accepted readings into separate attempts."""
     folder = Path(folder)
     predictions = folder / "predictions.csv.gz"
@@ -102,6 +108,6 @@ def read_policybench(folder, *, country, period):
         for engine, frame in _frames(records):
             key = json.dumps([country, period, kind, engine, sources]).encode()
             run_id = "policybench-" + hashlib.sha256(key).hexdigest()[:24]
-            run = Run(run_id, engine, kind, f"policybench-{country}", sources=sources)
+            run = Run(run_id, engine, kind, f"policybench-{country}", publishable, sources=sources)
             runs.append((run, frame))
     return runs
