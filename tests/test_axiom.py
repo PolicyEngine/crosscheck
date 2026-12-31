@@ -1,0 +1,110 @@
+import json
+from dataclasses import asdict
+
+import pytest
+
+from crosscheck import compare
+from crosscheck.readers.axiom import IncompleteReport, read_axiom_report
+
+CASE = {
+    "case_id": "garden",
+    "metadata": {"axiom_entity": "Tax Unit"},
+    "concept": "seeds",
+    "axiom": True,
+    "policyengine": 1,
+}
+PAIR = {
+    "case_id": "pond",
+    "left_engine": "alpha",
+    "right_engine": "beta",
+    "left_errors": [],
+    "right_errors": [],
+    "mismatches": [{"concept": "fish", "left": None, "right": 5}],
+}
+
+
+def report(tmp_path, case=CASE, **updates):
+    path = tmp_path / "garden.json"
+    data = {"cases": [case], "case_count": 1, "validation_year": 2041, "tolerance": 0}
+    path.write_text(json.dumps(data | updates))
+    return path
+
+
+def test_columns(tmp_path):
+    """One Axiom row serves both pairs, and report paths stay private."""
+    case = CASE | {
+        "taxsim_2037": 4,
+        "axiom_vs_policyengine": {"difference": 0, "match": True},
+        "axiom_vs_taxsim_2037": {"difference": -3, "match": False},
+    }
+    provenance = {
+        "packages": {"alpha": "7.2", "beta": "/private/file"},
+        "made_on": "2041-04-03",
+        "rule_files": [{"path": "/private/rule", "commit": "abcdef1"}],
+    }
+    path = report(tmp_path, case, provenance=provenance, summary={"comparison_count": 2})
+    runs, table = read_axiom_report(path)
+    assert [r.law for r, _ in runs] == [2041, 2041, 2037]
+    assert runs[0][1].entity_type.item() == "tax_unit"
+    assert runs[0][0].packages == {"alpha": "7.2", "axiom-rule-0": "abcdef1"}
+    assert runs[1][0].packages == {"alpha": "7.2"}
+    assert runs[0][0].made_on == "2041-04-03"
+    assert all("/private" not in json.dumps(asdict(r)) for r, _ in runs)
+    assert list(table.match) == [True, False]
+    for right, flag in zip(runs[1:], table.match, strict=True):
+        assert (compare(runs[0], right, tolerance=0).rows.outcome.item() == "within") == flag
+
+
+def test_optional_verdict(tmp_path):
+    """Two columns may have a case verdict or no verdict at all."""
+    assert read_axiom_report(report(tmp_path))[1].empty
+    _, table = read_axiom_report(report(tmp_path, CASE | {"difference": 0, "match": True}))
+    assert table.match.item()
+
+
+def test_pairs(tmp_path):
+    """Keep side names, tolerances, nulls and errors without guessing the law."""
+    entry = {"concept": "water", "left": 9, "right": 10, "tolerance": 0, "relative_tolerance": 0.1}
+    path = report(tmp_path, PAIR | {"matches": [entry]}, validation_year=None)
+    runs, table = read_axiom_report(path, entity_type="family", period="2042")
+    assert [r.engine for r, _ in runs] == ["alpha", "beta"]
+    assert runs[0][0].law is None
+    assert runs[0][1].reason.iloc[1] == "the report holds no value"
+    assert list(table.match) == [True, False]
+    assert table.attrs["tolerances"][0] == (0, 0.1)
+    result = compare(*runs, tolerance=0, relative=0.1)
+    assert list(result.rows.outcome) == ["right_only", "within"]
+    path = report(tmp_path, PAIR | {"right_errors": "failed"})
+    runs, _ = read_axiom_report(path, entity_type="person")
+    assert runs[1][1].status.item() == "error"
+    assert runs[1][1].reason.item() == "failed"
+
+
+@pytest.mark.parametrize(
+    "updates, hint",
+    [
+        ({"cases": None}, "missing cases"),
+        ({"case_count": 2}, "case_count"),
+        ({"dashboard_truncation": {}}, "dashboard_truncation"),
+        ({"summary": {"comparison_count": 2}}, "comparison_count"),
+        ({"cases": [CASE | {"axiom_vs_taxsim": {}}]}, "missing engine"),
+        ({"cases": [PAIR | {"mismatches": [{"left": 1}]}]}, "missing left or right"),
+        ({"cases": [PAIR | {"mismatches": []}]}, "no comparison values"),
+    ],
+)
+def test_incomplete(tmp_path, updates, hint):
+    """Every sign of truncation or a missing side must identify the failed check."""
+    with pytest.raises(IncompleteReport, match="Supply a complete report.*" + hint):
+        read_axiom_report(report(tmp_path, **updates), entity_type="family")
+
+
+def test_arguments(tmp_path):
+    """Demand an explicit period and unit when absent, consistent dates and numeric answers."""
+    with pytest.raises(ValueError, match="Supply period"):
+        read_axiom_report(report(tmp_path, validation_year=None))
+    with pytest.raises(ValueError, match="Use a period equal"):
+        read_axiom_report(report(tmp_path), period="2042")
+    with pytest.raises(ValueError, match="Supply entity_type"):
+        read_axiom_report(report(tmp_path, PAIR))
+    with pytest.raises(ValueError, match="Supply a number"):
+        read_axiom_report(report(tmp_path, CASE | {"axiom": "1"}))
